@@ -19,7 +19,7 @@ Worker `w0` is never killed, so its memory, threads and handles can be tracked o
 dotnet run -c Release --project tests/DbRelay.Soak -- coordinator --provider PostgreSql --minutes 120 --workers 3 --rate 40 --report soak.md
 ```
 
-Oracle and MySQL soaks run on GitHub Actions (`.github/workflows/soak.yml` and `soak-mysql.yml`), with the database in a service
+Oracle, MySQL and MariaDB soaks run on GitHub Actions (`.github/workflows/soak.yml`, and `soak-mysql.yml`, whose `image` input picks MySQL or MariaDB), with the database in a service
 container. GitHub limits a job to 6 hours, so their load phase is 5 h 20 min. For Oracle and MySQL, workers connect as a throwaway
 database user whose sessions the chaos loop kills.
 
@@ -40,6 +40,7 @@ drops it afterwards (pass `--keep` to keep it).
 | 2026-11-27 | Oracle 23ai Free (GitHub Actions) | 5 h 20 min | 38,797 (+9,909 rolled back) | 337 / 121 | 5,130 | 0 | 0 | 349 ms | **PASS 9/9** | [report](2026-11-27-oracle-320min.md) |
 | 2026-11-27 | MySQL 8.4 (GitHub Actions, before the MySQL review fixes) | 5 h 20 min | 39,218 (+9,637 rolled back) | 311 / 147 | 2,406 | 0 | 1 | 341 ms | **PASS 9/9** | [report](2026-11-27-mysql-320min-pre-review.md) |
 | 2026-11-27 | MySQL 8.4 (GitHub Actions, reviewed code) | 5 h 20 min | 39,101 (+10,020 rolled back) | 318 / 135 | 2,590 | 0 | 0 | 350 ms | **PASS 9/9** | [report](2026-11-27-mysql-320min.md) |
+| 2026-11-28 | MariaDB 11.8.9 (GitHub Actions, 0.3.0 code) | 5 h 20 min | 39,238 (+10,126 rolled back) | 311 / 131 | 2,401 | 0 | 0 | 342 ms | **PASS 9/9** | [report](2026-11-28-mariadb-320min.md) |
 
 The "0.2 backlog" runs use the code after these changes:
 - the payload budgets (CR-18);
@@ -49,7 +50,7 @@ The "0.2 backlog" runs use the code after these changes:
 
 In every run, the long-lived worker's memory, threads and handles stayed flat. No unexpected errors (event 1011) were logged.
 
-All runs were on one Windows 10 laptop, with the databases on the same machine. Delivery is at-least-once, so the duplicate
+The PostgreSQL and SQL Server runs were on one Windows 10 laptop, with the databases on the same machine; the Oracle, MySQL and MariaDB runs were on GitHub-hosted runners. Delivery is at-least-once, so the duplicate
 deliveries in the reports are expected. They come from workers killed between the handler finishing and its acknowledgement
 being written. They are not failures.
 
