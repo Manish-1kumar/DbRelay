@@ -10,7 +10,8 @@ The design is in [ADR 0006](decisions/0006-mysql-provider.md).
 - MySQL 8.0 and later, including Amazon RDS for MySQL 8.x and Aurora MySQL 3;
 - MariaDB 10.11 and later.
 
-**Tested in CI:** MySQL 8.0, MySQL 8.4 LTS, MariaDB 10.11 and MariaDB 11.4, in containers. Amazon RDS and Aurora are not tested
+**Tested in CI:** MySQL 8.0, MySQL 8.4 LTS, MySQL 9.7, MariaDB 10.11, MariaDB 11.4 and MariaDB 11.8, in containers. 5 h 20 min soak tests
+(worker kills and dropped sessions, 0 lost messages) passed on MySQL 8.4 and MariaDB 11.8 (`docs/soak/`). Amazon RDS and Aurora are not tested
 yet. They run the same engines, so they are expected to behave the same.
 
 **Provider:** `DbRelay.MySql`, built on MySqlConnector (MIT license).
