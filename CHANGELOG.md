@@ -7,6 +7,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+- **MariaDB soak.** A 5 h 20 min soak of the 0.3.0 `DbRelay.MySql` code on MariaDB 11.8 passed 9/9 with 0 lost messages
+  (`docs/soak/2026-11-28-mariadb-320min.md`). `soak-mysql.yml` takes an `image` input, so the same workflow runs MySQL or MariaDB.
+
 ## [0.3.0] - 2026-11-27
 
 Two new providers: Oracle, and MySQL and MariaDB. No breaking changes: 0.2.0 code compiles and runs unchanged (checked against
