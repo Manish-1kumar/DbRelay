@@ -134,8 +134,19 @@ public sealed class MySqlReviewFollowUpTests(MySqlFixture fixture)
             await using var after = new MySqlConnection(shared);
             await after.OpenAsync(Ct);
             Assert.Equal("REPEATABLE-READ", await IsolationAsync(after));
-            Assert.Equal(0L, await after.ExecuteScalarAsync<long>(
-                "SELECT COUNT(*) FROM information_schema.INNODB_TRX WHERE trx_mysql_thread_id = CONNECTION_ID()")); // nothing left open either
+
+            // Nothing left open either. MySQL and MariaDB refuse to change the next transaction's characteristics while one is
+            // open (error 1568), so this statement fails exactly when DbRelay left a transaction on the session. It looks only at
+            // this session: information_schema.INNODB_TRX is server-wide and flaky under parallel tests (it can list the probing
+            // query itself, and on MySQL 9 it can fail to convert another session's binary query text).
+            var leftOpen = await Xunit.Record.ExceptionAsync(() => after.ExecuteAsync("SET TRANSACTION ISOLATION LEVEL READ COMMITTED"));
+            Assert.Null(leftOpen);
+
+            // The probe works on this server: inside an open transaction the same statement is refused.
+            await after.ExecuteAsync("START TRANSACTION");
+            var refused = await Assert.ThrowsAsync<MySqlException>(() => after.ExecuteAsync("SET TRANSACTION ISOLATION LEVEL READ COMMITTED"));
+            Assert.Equal(1568, refused.Number);
+            await after.ExecuteAsync("ROLLBACK");
         }
         finally
         {
