@@ -156,6 +156,18 @@ public sealed class OracleReliabilityTests(OracleFixture fixture)
             await Assert.ThrowsAsync<InvalidOperationException>(() => store.CheckHealthAsync(Ct));
             await services.GetRequiredService<IOutboxSchemaManager>().EnsureCreatedAsync(Ct); // recreates what is missing
             await store.CheckHealthAsync(Ct);
+
+            // ADR 0007: the head check's ordering index and the key cleanup's idle index are checked too.
+            await connection.ExecuteAsync($"ALTER INDEX {Quote(schema)}.\"IX_OUTBOX_MESSAGES_ORDERING\" UNUSABLE");
+            await Assert.ThrowsAsync<InvalidOperationException>(() => store.CheckHealthAsync(Ct));
+            await connection.ExecuteAsync($"ALTER INDEX {Quote(schema)}.\"IX_OUTBOX_MESSAGES_ORDERING\" REBUILD");
+            await store.CheckHealthAsync(Ct);
+
+            await connection.ExecuteAsync($"DROP INDEX {Quote(schema)}.\"IX_OUTBOX_MESSAGES_KEYS_IDLE\"");
+            var missing = await Assert.ThrowsAsync<InvalidOperationException>(() => store.CheckHealthAsync(Ct));
+            Assert.Contains("IX_OUTBOX_MESSAGES_KEYS_IDLE", missing.Message, StringComparison.Ordinal);
+            await services.GetRequiredService<IOutboxSchemaManager>().EnsureCreatedAsync(Ct);
+            await store.CheckHealthAsync(Ct);
         }
         finally
         {

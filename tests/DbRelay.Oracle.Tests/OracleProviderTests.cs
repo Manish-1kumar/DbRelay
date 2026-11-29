@@ -1,4 +1,5 @@
 using System.Data.Common;
+using System.Text.RegularExpressions;
 using Dapper;
 using DbRelay.Oracle.Internal;
 using DbRelay.Storage;
@@ -96,16 +97,26 @@ public sealed class OracleProviderTests(OracleFixture fixture)
         Assert.Equal("\"OUTBOX_MESSAGES\"", defaults.Table);
         Assert.Equal("IX_OUTBOX_MESSAGES_CLAIM", defaults.ClaimIndexName);
         Assert.Equal("\"DBRELAY_SCHEMA_VERSION\"", defaults.VersionTable);
+        Assert.Equal("IX_OUTBOX_MESSAGES_ORDERING", defaults.OrderingIndexName);
+        Assert.Equal("OUTBOX_MESSAGES_KEYS", defaults.KeysTableName);
+        Assert.Equal("\"OUTBOX_MESSAGES_KEYS\"", defaults.KeysTable);
+        Assert.Equal("PK_OUTBOX_MESSAGES_KEYS", defaults.KeysPrimaryKeyName);
+        Assert.Equal("IX_OUTBOX_MESSAGES_KEYS_IDLE", defaults.KeysIdleIndexName);
 
         var qualified = new OracleOutboxSql("billing", "Outbox");
         Assert.Equal("\"BILLING\".\"OUTBOX\"", qualified.Table);
+        Assert.Equal("\"BILLING\".\"OUTBOX_KEYS\"", qualified.KeysTable);
     }
 
     [Fact]
     public void Long_table_names_get_distinct_names_within_the_identifier_limit()
     {
         var sql = new OracleOutboxSql("s", "t" + new string('x', 62));
-        string[] names = [sql.PrimaryKeyName, sql.StatusConstraintName, sql.IdConstraintName, sql.ClaimIndexName, sql.CleanupIndexName, sql.DeadIndexName];
+        string[] names =
+        [
+            sql.PrimaryKeyName, sql.StatusConstraintName, sql.IdConstraintName, sql.ClaimIndexName, sql.CleanupIndexName, sql.DeadIndexName,
+            sql.OrderingIndexName, sql.KeysTableName, sql.KeysPrimaryKeyName, sql.KeysIdleIndexName,
+        ];
         Assert.All(names, n => Assert.InRange(n.Length, 1, 128));
         Assert.Equal(names.Length, names.Distinct(StringComparer.Ordinal).Count());
     }
@@ -117,8 +128,30 @@ public sealed class OracleProviderTests(OracleFixture fixture)
         Assert.DoesNotContain("{{", sql.CreateScript, StringComparison.Ordinal);
         Assert.Contains("CREATE TABLE \"BILLING\".\"OUTBOX\"", sql.CreateScript, StringComparison.Ordinal);
         Assert.Contains("CREATE INDEX \"BILLING\".\"IX_OUTBOX_CLAIM\"", sql.CreateScript, StringComparison.Ordinal);
+        Assert.Contains("CREATE INDEX \"BILLING\".\"IX_OUTBOX_ORDERING\" ON \"BILLING\".\"OUTBOX\"", sql.CreateScript, StringComparison.Ordinal);
+        Assert.Contains("CREATE TABLE \"BILLING\".\"OUTBOX_KEYS\"", sql.CreateScript, StringComparison.Ordinal);
+        Assert.Contains("CREATE INDEX \"BILLING\".\"IX_OUTBOX_KEYS_IDLE\" ON \"BILLING\".\"OUTBOX_KEYS\"", sql.CreateScript, StringComparison.Ordinal);
+        Assert.Contains("WHERE OWNER = 'BILLING' AND TABLE_NAME = 'OUTBOX'", sql.CreateScript, StringComparison.Ordinal);
         Assert.DoesNotContain("DROP ", sql.CreateScript, StringComparison.OrdinalIgnoreCase);
-        Assert.DoesNotContain("ALTER TABLE", sql.CreateScript, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("TRUNCATE", sql.CreateScript, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("DELETE ", sql.CreateScript, StringComparison.OrdinalIgnoreCase);
+
+        // Version 2 is additive (ADR 0007): the only ALTER statements add the two nullable ordering columns to the outbox table.
+        var alters = Regex.Matches(sql.CreateScript, @"\bALTER\b[^']*'", RegexOptions.IgnoreCase);
+        Assert.Equal(2, alters.Count);
+        Assert.All(alters, a => Assert.Matches(@"^ALTER TABLE ""BILLING""\.""OUTBOX"" ADD \(ORDERING_(KEY NVARCHAR2\(256\)|SEQ NUMBER\(19\)) NULL\)'$", a.Value));
+
+        // The version moves forward only, after every version 2 object.
+        var versionUpdate = sql.CreateScript.IndexOf("SET VERSION = 2", StringComparison.Ordinal);
+        Assert.Contains("AND VERSION < 2", sql.CreateScript[versionUpdate..], StringComparison.Ordinal);
+        Assert.True(versionUpdate > sql.CreateScript.IndexOf("CREATE INDEX \"BILLING\".\"IX_OUTBOX_KEYS_IDLE\"", StringComparison.Ordinal));
+
+        // Without a configured schema the dictionary is read for the schema that unqualified names resolve to.
+        Assert.Contains(
+            "WHERE OWNER = SYS_CONTEXT('USERENV', 'CURRENT_SCHEMA') AND TABLE_NAME = 'OUTBOX_MESSAGES'",
+            new OracleOutboxSql(null, "outbox_messages").CreateScript,
+            StringComparison.Ordinal);
+
         Assert.EndsWith("/", sql.CreateScript.TrimEnd(), StringComparison.Ordinal);
 
         Assert.StartsWith("DECLARE", sql.CreateBlock, StringComparison.Ordinal);
@@ -141,6 +174,22 @@ public sealed class OracleProviderTests(OracleFixture fixture)
         Assert.EndsWith(";\nEND;", block, StringComparison.Ordinal);
         Assert.Contains($":id{OracleOutboxSql.MaxInsertRowsPerStatement}, ", block, StringComparison.Ordinal);
         Assert.Throws<ArgumentOutOfRangeException>(() => sql.GetInsert(OutboxLimits.MaxEnqueueBatchSize + 1));
+
+        // Unkeyed inserts never touch the ordering columns or the key table (ADR 0007: no cost without a key).
+        Assert.DoesNotContain("ORDERING_", sql.GetInsert(1), StringComparison.Ordinal);
+        Assert.DoesNotContain("ORDERING_", sql.GetInsert(OutboxLimits.MaxEnqueueBatchSize), StringComparison.Ordinal);
+
+        // Keyed inserts set two more columns per row.
+        Assert.True(
+            OracleOutboxSql.MaxKeyedInsertRowsPerStatement * OracleOutboxSql.KeyedInsertColumns <= 999,
+            "Oracle allows at most 999 columns across INSERT ALL clauses.");
+        var keyed = sql.GetKeyedInsert(new int[OracleOutboxSql.MaxKeyedInsertRowsPerStatement + 1], 1);
+        Assert.Equal(2, Regex.Matches(keyed, @"^INSERT (ALL|INTO)", RegexOptions.Multiline).Count); // 83 rows, then 1
+        Assert.Equal(OracleOutboxSql.MaxKeyedInsertRowsPerStatement + 1, Regex.Matches(keyed, @"\bINTO ""OUTBOX_MESSAGES"" \(").Count);
+        Assert.All(
+            Regex.Matches(keyed, @"\bINTO ""OUTBOX_MESSAGES"" \(([^)]*)\)").Select(m => m.Groups[1].Value.Split(',').Length),
+            columns => Assert.Equal(OracleOutboxSql.KeyedInsertColumns, columns));
+        Assert.Throws<ArgumentOutOfRangeException>(() => sql.GetKeyedInsert(new int[OutboxLimits.MaxEnqueueBatchSize + 1], 1));
     }
 
     [Fact]
@@ -196,6 +245,22 @@ public sealed class OracleProviderTests(OracleFixture fixture)
             Assert.Equal("NCLOB", types["HEADERS"]);
             Assert.Equal("NCLOB", types["LAST_ERROR"]);
 
+            // ADR 0007: the ordering key is Unicode text in both tables; the sequence numbers are 19-digit integers.
+            Assert.Equal("NVARCHAR2", types["ORDERING_KEY"]);
+            Assert.Equal("NUMBER", types["ORDERING_SEQ"]);
+            var keyTypes = (await connection.QueryAsync<(string Column, string Type)>(
+                "SELECT COLUMN_NAME, DATA_TYPE FROM ALL_TAB_COLUMNS WHERE OWNER = :Owner AND TABLE_NAME = 'OUTBOX_MESSAGES_KEYS'",
+                new { Owner = schema.ToUpperInvariant() })).ToDictionary(c => c.Column, c => c.Type);
+            Assert.Equal("NVARCHAR2", keyTypes["ORDERING_KEY"]);
+            Assert.Equal("NUMBER", keyTypes["LAST_SEQ"]);
+            Assert.StartsWith("TIMESTAMP", keyTypes["UPDATED_AT"], StringComparison.Ordinal);
+
+            // A key with characters outside any single-byte database character set round-trips.
+            const string UnicodeKey = "kunde-ünïcødé-✓-\U0001F600";
+            var keyed = await sp.GetRequiredService<IOutbox>().EnqueueStandaloneAsync(
+                new TestMessage("unicode key"), new EnqueueOptions { OrderingKey = UnicodeKey }, Ct);
+            Assert.Equal(UnicodeKey, (await sp.GetRequiredService<IOutboxAdmin>().GetAsync(keyed, Ct))!.OrderingKey);
+
             // OR-06: a shorter ID written by someone else would shift the claim order string; the table rejects it.
             var ex = await Assert.ThrowsAnyAsync<DbException>(() => connection.ExecuteAsync(
                 $"""
@@ -238,10 +303,17 @@ public sealed class OracleProviderTests(OracleFixture fixture)
                 var indexes = (await connection.QueryAsync<string>(
                     "SELECT INDEX_NAME FROM ALL_INDEXES WHERE OWNER = :Owner AND TABLE_NAME = 'OUTBOX_MESSAGES' ORDER BY INDEX_NAME",
                     new { Owner = schema.ToUpperInvariant() })).ToArray();
-                Assert.Equal(["IX_OUTBOX_MESSAGES_CLAIM", "IX_OUTBOX_MESSAGES_CLEANUP", "IX_OUTBOX_MESSAGES_DEAD", "PK_OUTBOX_MESSAGES"], indexes);
+                Assert.Equal(
+                    ["IX_OUTBOX_MESSAGES_CLAIM", "IX_OUTBOX_MESSAGES_CLEANUP", "IX_OUTBOX_MESSAGES_DEAD", "IX_OUTBOX_MESSAGES_ORDERING", "PK_OUTBOX_MESSAGES"],
+                    indexes);
+                var keyIndexes = (await connection.QueryAsync<string>(
+                    "SELECT INDEX_NAME FROM ALL_INDEXES WHERE OWNER = :Owner AND TABLE_NAME = 'OUTBOX_MESSAGES_KEYS' ORDER BY INDEX_NAME",
+                    new { Owner = schema.ToUpperInvariant() })).ToArray();
+                Assert.Equal(["IX_OUTBOX_MESSAGES_KEYS_IDLE", "PK_OUTBOX_MESSAGES_KEYS"], keyIndexes);
                 var version = await connection.ExecuteScalarAsync<int>(
                     $"SELECT VERSION FROM {Quote(schema)}.\"DBRELAY_SCHEMA_VERSION\" WHERE COMPONENT = 'outbox:OUTBOX_MESSAGES'");
-                Assert.Equal(1, version);
+                Assert.Equal(2, version);
+                await providers[0].GetRequiredService<IOutboxStore>().CheckHealthAsync(Ct);
             }
             finally
             {
@@ -277,9 +349,23 @@ public sealed class OracleProviderTests(OracleFixture fixture)
             var longIndexes = await connection.ExecuteScalarAsync<int>(
                 "SELECT COUNT(*) FROM ALL_INDEXES WHERE OWNER = :Owner AND TABLE_NAME = :Name",
                 new { Owner = schema.ToUpperInvariant(), Name = longTable.ToUpperInvariant() });
-            Assert.Equal(4, longIndexes); // primary key + claim + cleanup + dead
+            Assert.Equal(5, longIndexes); // primary key + claim + cleanup + dead + ordering
+            var tables = (await connection.QueryAsync<string>(
+                "SELECT TABLE_NAME FROM ALL_TABLES WHERE OWNER = :Owner", new { Owner = schema.ToUpperInvariant() })).Order(StringComparer.Ordinal).ToArray();
+            Assert.Equal(
+                new[] { "DBRELAY_SCHEMA_VERSION", "OUTBOX_A", "OUTBOX_A_KEYS", longTable.ToUpperInvariant(), longTable.ToUpperInvariant() + "_KEYS" }.Order(StringComparer.Ordinal),
+                tables);
             var versions = await connection.ExecuteScalarAsync<int>($"SELECT COUNT(*) FROM {Quote(schema)}.\"DBRELAY_SCHEMA_VERSION\"");
             Assert.Equal(2, versions);
+            Assert.Equal(2, await connection.ExecuteScalarAsync<int>($"SELECT MIN(VERSION) FROM {Quote(schema)}.\"DBRELAY_SCHEMA_VERSION\""));
+
+            // The two tables number the same key independently.
+            var options = new EnqueueOptions { OrderingKey = "shared" };
+            var a = await first.GetRequiredService<IOutbox>().EnqueueStandaloneAsync(new TestMessage("a"), options, Ct);
+            var b = await second.GetRequiredService<IOutbox>().EnqueueStandaloneAsync(new TestMessage("b"), options, Ct);
+            Assert.Equal(1L, (await first.GetRequiredService<IOutboxAdmin>().GetAsync(a, Ct))!.OrderingSequence);
+            Assert.Equal(1L, (await second.GetRequiredService<IOutboxAdmin>().GetAsync(b, Ct))!.OrderingSequence);
+            await second.GetRequiredService<IOutboxStore>().CheckHealthAsync(Ct);
         }
         finally
         {
@@ -412,27 +498,45 @@ public sealed class OracleProviderTests(OracleFixture fixture)
             var table = sql.Table;
             await using var connection = await fixture.OpenAsync();
 
-            // 20,000 rows: 2.5% due pending, 2.5% dead-lettered, 95% delivered, a realistic steady state.
+            // 20,000 rows: 2.5% due pending, 2.5% dead-lettered, 95% delivered, a realistic steady state. Every third row has one of
+            // 500 ordering keys (ADR 0007), numbered by insertion order.
             await connection.ExecuteAsync(
                 $"""
-                INSERT INTO {table} (ID, MESSAGE_TYPE, PAYLOAD, CONTENT_TYPE, STATUS, ATTEMPT_COUNT, SCHEDULED_AT, AVAILABLE_AT, DELIVERED_AT, DEAD_LETTERED_AT)
+                INSERT INTO {table} (ID, MESSAGE_TYPE, PAYLOAD, CONTENT_TYPE, STATUS, ATTEMPT_COUNT, SCHEDULED_AT, AVAILABLE_AT, DELIVERED_AT, DEAD_LETTERED_AT,
+                                     ORDERING_KEY, ORDERING_SEQ)
                 SELECT SYS_GUID(), 'plan.test', TO_BLOB(HEXTORAW('7B7D')), 'application/json',
                        CASE WHEN MOD(LEVEL, 40) = 0 THEN 0 WHEN MOD(LEVEL, 40) = 1 THEN 3 ELSE 2 END, 1,
                        SYS_EXTRACT_UTC(SYSTIMESTAMP) - NUMTODSINTERVAL(LEVEL, 'SECOND'),
                        SYS_EXTRACT_UTC(SYSTIMESTAMP) - NUMTODSINTERVAL(LEVEL, 'SECOND'),
                        CASE WHEN MOD(LEVEL, 40) > 1 THEN SYS_EXTRACT_UTC(SYSTIMESTAMP) - NUMTODSINTERVAL(LEVEL, 'SECOND') END,
-                       CASE WHEN MOD(LEVEL, 40) = 1 THEN SYS_EXTRACT_UTC(SYSTIMESTAMP) - NUMTODSINTERVAL(LEVEL, 'SECOND') END
+                       CASE WHEN MOD(LEVEL, 40) = 1 THEN SYS_EXTRACT_UTC(SYSTIMESTAMP) - NUMTODSINTERVAL(LEVEL, 'SECOND') END,
+                       CASE WHEN MOD(LEVEL, 3) = 0 THEN 'key-' || MOD(LEVEL, 500) END,
+                       CASE WHEN MOD(LEVEL, 3) = 0 THEN 20000 - LEVEL END
                 FROM DUAL CONNECT BY LEVEL <= 20000
                 """);
             await connection.ExecuteAsync(
+                $"""
+                INSERT INTO {sql.KeysTable} (ORDERING_KEY, LAST_SEQ, UPDATED_AT)
+                SELECT 'key-' || (LEVEL - 1), 20000, SYS_EXTRACT_UTC(SYSTIMESTAMP) - NUMTODSINTERVAL(LEVEL, 'MINUTE')
+                FROM DUAL CONNECT BY LEVEL <= 500
+                """);
+            await connection.ExecuteAsync(
                 "BEGIN DBMS_STATS.GATHER_TABLE_STATS(ownname => :Owner, tabname => 'OUTBOX_MESSAGES', cascade => TRUE); END;",
+                new { Owner = schema.ToUpperInvariant() });
+            await connection.ExecuteAsync(
+                "BEGIN DBMS_STATS.GATHER_TABLE_STATS(ownname => :Owner, tabname => 'OUTBOX_MESSAGES_KEYS', cascade => TRUE); END;",
                 new { Owner = schema.ToUpperInvariant() });
 
             // The exact cursor queries the PL/SQL blocks run, with their PL/SQL variables replaced by the database clock.
             var now = OracleOutboxSql.Now;
             var claim = await PlanAsync(connection, sql.ClaimCandidates(now));
             AssertUses(claim, sql.ClaimIndexName);
+            AssertUses(claim, sql.OrderingIndexName); // the head check probes the ordering index
             Assert.False(claim.Contains("SORT ORDER BY", StringComparison.Ordinal), "The claim must stream rows in index order:\n" + claim);
+
+            var idleKeys = await PlanAsync(connection, sql.IdleKeyCandidates(now + " - INTERVAL '1' DAY"));
+            AssertUses(idleKeys, sql.KeysIdleIndexName);
+            AssertUses(idleKeys, sql.OrderingIndexName);
 
             AssertUses(await PlanAsync(connection, sql.CleanupCandidates(now + " - INTERVAL '1' DAY")), sql.CleanupIndexName);
             AssertUses(await PlanAsync(connection, sql.DeadCandidates(filterByType: false)), sql.DeadIndexName);
