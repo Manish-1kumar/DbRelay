@@ -28,6 +28,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Other
 
+- **Soak runs on the 0.4.0 code.** A 5 h 20 min soak on each of PostgreSQL 17, SQL Server 2022, Oracle 23ai, MySQL 8.4 and
+  MariaDB 11.8 passed 11/11 invariants with 0 lost messages and no out-of-order first delivery for any ordering key
+  (`docs/soak/2026-11-29-*.md`). `soak.yml` now also runs PostgreSQL and SQL Server.
 - **MariaDB soak.** A 5 h 20 min soak of the 0.3.0 `DbRelay.MySql` code on MariaDB 11.8 passed 9/9 with 0 lost messages
   (`docs/soak/2026-11-28-mariadb-320min.md`). `soak-mysql.yml` takes an `image` input, so the same workflow runs MySQL or MariaDB.
 

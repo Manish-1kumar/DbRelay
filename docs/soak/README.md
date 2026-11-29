@@ -19,7 +19,7 @@ Worker `w0` is never killed, so its memory, threads and handles can be tracked o
 dotnet run -c Release --project tests/DbRelay.Soak -- coordinator --provider PostgreSql --minutes 120 --workers 3 --rate 40 --report soak.md
 ```
 
-Oracle, MySQL and MariaDB soaks run on GitHub Actions (`.github/workflows/soak.yml`, and `soak-mysql.yml`, whose `image` input picks MySQL or MariaDB), with the database in a service
+Soaks also run on GitHub Actions (`.github/workflows/soak.yml`, whose `provider` input picks Oracle, PostgreSQL or SQL Server, and `soak-mysql.yml`, whose `image` input picks MySQL or MariaDB), with the database in a service
 container. GitHub limits a job to 6 hours, so their load phase is 5 h 20 min. For Oracle and MySQL, workers connect as a throwaway
 database user whose sessions the chaos loop kills.
 
@@ -41,6 +41,15 @@ drops it afterwards (pass `--keep` to keep it).
 | 2026-11-27 | MySQL 8.4 (GitHub Actions, before the MySQL review fixes) | 5 h 20 min | 39,218 (+9,637 rolled back) | 311 / 147 | 2,406 | 0 | 1 | 341 ms | **PASS 9/9** | [report](2026-11-27-mysql-320min-pre-review.md) |
 | 2026-11-27 | MySQL 8.4 (GitHub Actions, reviewed code) | 5 h 20 min | 39,101 (+10,020 rolled back) | 318 / 135 | 2,590 | 0 | 0 | 350 ms | **PASS 9/9** | [report](2026-11-27-mysql-320min.md) |
 | 2026-11-28 | MariaDB 11.8.9 (GitHub Actions, 0.3.0 code) | 5 h 20 min | 39,238 (+10,126 rolled back) | 311 / 131 | 2,401 | 0 | 0 | 342 ms | **PASS 9/9** | [report](2026-11-28-mariadb-320min.md) |
+| 2026-11-29 | PostgreSQL 17.12 (GitHub Actions, 0.4.0 ordering code) | 5 h 20 min | 39,317 (+9,580 rolled back) | 306 / 132 | 3,193 | 0 | 0 | 903 ms | **PASS 11/11** | [report](2026-11-29-postgresql-320min.md) |
+| 2026-11-29 | SQL Server 2022 Developer (GitHub Actions, 0.4.0 ordering code) | 5 h 20 min | 39,073 (+10,093 rolled back) | 313 / 138 | 1,980 | 0 | 0 | 609 ms | **PASS 11/11** | [report](2026-11-29-sqlserver-320min.md) |
+| 2026-11-29 | Oracle 23ai Free (GitHub Actions, 0.4.0 ordering code) | 5 h 20 min | 39,452 (+9,858 rolled back) | 312 / 138 | 4,450 | 0 | 0 | 661 ms | **PASS 11/11** | [report](2026-11-29-oracle-320min.md) |
+| 2026-11-29 | MySQL 8.4.13 (GitHub Actions, 0.4.0 ordering code) | 5 h 20 min | 39,088 (+9,676 rolled back) | 320 / 131 | 2,527 | 0 | 3 | 825 ms | **PASS 11/11** | [report](2026-11-29-mysql-320min.md) |
+| 2026-11-29 | MariaDB 11.8.10 (GitHub Actions, 0.4.0 ordering code) | 5 h 20 min | 39,422 (+9,962 rolled back) | 309 / 146 | 1,888 | 0 | 0 | 620 ms | **PASS 11/11** | [report](2026-11-29-mariadb-320min.md) |
+
+The 2026-11-29 runs use the 0.4.0 per-key ordering code (ADR 0007). About half of their transactions use one of 40 ordering
+keys, and they check two more invariants: each key's sequence is gap-free, and each key's first deliveries reached the sink in
+sequence order.
 
 The "0.2 backlog" runs use the code after these changes:
 - the payload budgets (CR-18);
@@ -50,11 +59,11 @@ The "0.2 backlog" runs use the code after these changes:
 
 In every run, the long-lived worker's memory, threads and handles stayed flat. No unexpected errors (event 1011) were logged.
 
-The PostgreSQL and SQL Server runs were on one Windows 10 laptop, with the databases on the same machine; the Oracle, MySQL and MariaDB runs were on GitHub-hosted runners. Delivery is at-least-once, so the duplicate
+The PostgreSQL and SQL Server runs up to 2026-11-27 were on one Windows 10 laptop, with the databases on the same machine; the other runs were on GitHub-hosted runners. Delivery is at-least-once, so the duplicate
 deliveries in the reports are expected. They come from workers killed between the handler finishing and its acknowledgement
 being written. They are not failures.
 
-The maximum latency (10.5–13.4 s) is a message held by a hard-killed worker. It is claimed again only after its 10 s lease
+The maximum latency (10.3–13.4 s) is a message held by a hard-killed worker. It is claimed again only after its 10 s lease
 expires, which is the designed recovery path.
 
 Code version: the 2-hour PostgreSQL run used the batched-acknowledgement build **before** the BA review fixes

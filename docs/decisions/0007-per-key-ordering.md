@@ -99,8 +99,7 @@ What follows from it, and what will be documented next to it:
 
 **The cost of A.** The later messages of a stuck key are still "due". Each claim therefore walks past them in the claim index,
 with one anti-join probe per row. A key with thousands of waiting messages, for example because its receiver is down, slows
-every claim a little. The soak test will measure this with a 10,000-message backlog on one key. The result goes into
-`docs/benchmarks.md` before release.
+every claim a little. A benchmark measured this with a 10,000-message backlog on one key.
 
 **Measured (2026-11-29):** with 10,000 messages behind one stuck key, a claim of 100 took 432 ms on PostgreSQL and 242 ms on
 SQL Server, against 16.5 and 17.2 ms without keys. See `docs/benchmarks.md`, section 4.
@@ -258,6 +257,18 @@ The providers differ in SQL and behave identically, as the conformance suite che
     claim could be missed.
 - **Without a caller transaction.** A keyed enqueue runs in DbRelay's own short transaction on SQL Server and MySQL. It is a
   single atomic statement on PostgreSQL and Oracle.
+
+## Verification (2026-11-30)
+
+- **CI.** Run 46273330952 (commit `47580d9`) passed on every job: the four target frameworks against PostgreSQL 17, SQL
+  Server 2022, Oracle 23ai and MySQL 8.4, plus the compatibility jobs (PostgreSQL 15, 16 and 18; SQL Server 2019 and 2025;
+  Oracle 21c XE; MySQL 8.0 and 9; MariaDB 10.11, 11.4 and 11.8). The next commit changed only the soak workflow.
+- **Soak.** A 5 h 20 min run on each of the five databases (commit `60021a9`, GitHub Actions) passed 11/11 invariants with 0
+  lost messages, including the two ordering invariants: 0 sequence gaps, and 0 first deliveries out of order among about
+  19,000 delivered keyed messages per run, under about 310 hard kills and 280 session-kill rounds each. See
+  [docs/soak](../soak/README.md).
+- **Stuck-key cost.** Measured and documented as a known trade-off (above, and `docs/ordering.md`). Option B is the way to
+  remove it if it matters in practice.
 
 ## Owner decisions (2026-11-29)
 
