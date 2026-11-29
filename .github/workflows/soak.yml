@@ -1,11 +1,17 @@
-name: Soak (Oracle)
+name: Soak (Oracle, PostgreSQL, SQL Server)
 
-# On-demand soak/chaos run of tests/DbRelay.Soak against Oracle Database 23ai Free. GitHub-hosted jobs are limited to 6 hours,
-# so the default load phase is 320 minutes, leaving time for the database to start and for the drain and verification.
-# PostgreSQL and SQL Server soaks run on a developer machine (docs/soak/README.md).
+# On-demand soak/chaos run of tests/DbRelay.Soak against one database in a service container: Oracle Database 23ai Free (the
+# default), PostgreSQL 17 or SQL Server 2022. MySQL and MariaDB have their own workflow (soak-mysql.yml). GitHub-hosted jobs are
+# limited to 6 hours, so the default load phase is 320 minutes, leaving time for the database to start and for the drain and
+# verification. Only the chosen provider's service container starts: the others get an empty image name, so they are skipped.
 on:
   workflow_dispatch:
     inputs:
+      provider:
+        description: "Database: Oracle, PostgreSql or SqlServer"
+        type: choice
+        options: [Oracle, PostgreSql, SqlServer]
+        default: Oracle
       minutes:
         description: "Load phase in minutes (the job limit is 360 minutes in total)"
         default: "320"
@@ -22,24 +28,45 @@ permissions:
 env:
   DOTNET_NOLOGO: "1"
   DOTNET_CLI_TELEMETRY_OPTOUT: "1"
-  # Ephemeral container credential; not a secret.
+  # Ephemeral container credentials; not secrets.
   ORACLE_PASSWORD: "DbRelay_CI_Pa55w0rd"
+  POSTGRES_PASSWORD: "DbRelay_CI_Pa55w0rd"
+  MSSQL_SA_PASSWORD: "DbRelay_CI_Pa55w0rd!"
 
 jobs:
-  soak-oracle:
-    name: Oracle soak
+  soak:
+    name: Soak (${{ inputs.provider || 'Oracle' }})
     runs-on: ubuntu-latest
     timeout-minutes: 358
     services:
       oracle:
-        image: gvenzl/oracle-free:23-slim-faststart
+        image: ${{ (inputs.provider || 'Oracle') == 'Oracle' && 'gvenzl/oracle-free:23-slim-faststart' || '' }}
         env:
           ORACLE_PASSWORD: ${{ env.ORACLE_PASSWORD }}
         ports: ["1521:1521"]
         options: >-
           --health-cmd healthcheck.sh --health-interval 10s --health-timeout 5s --health-retries 60
+      postgres:
+        image: ${{ inputs.provider == 'PostgreSql' && 'postgres:17' || '' }}
+        env:
+          POSTGRES_PASSWORD: ${{ env.POSTGRES_PASSWORD }}
+          POSTGRES_DB: dbrelay_soak
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres" --health-interval 5s --health-timeout 5s --health-retries 30
+      mssql:
+        image: ${{ inputs.provider == 'SqlServer' && 'mcr.microsoft.com/mssql/server:2022-latest' || '' }}
+        env:
+          ACCEPT_EULA: "Y"
+          MSSQL_SA_PASSWORD: ${{ env.MSSQL_SA_PASSWORD }}
+        ports: ["1433:1433"]
+        options: >-
+          --health-cmd "/opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P \"$MSSQL_SA_PASSWORD\" -C -Q 'SELECT 1' -b -o /dev/null"
+          --health-interval 10s --health-timeout 5s --health-retries 30
     env:
       DBRELAY_TEST_ORACLE: "User Id=system;Password=DbRelay_CI_Pa55w0rd;Data Source=localhost:1521/FREEPDB1"
+      DBRELAY_TEST_POSTGRES: "Host=localhost;Port=5432;Username=postgres;Password=DbRelay_CI_Pa55w0rd;Database=dbrelay_soak"
+      DBRELAY_TEST_SQLSERVER: "Server=localhost,1433;User ID=sa;Password=DbRelay_CI_Pa55w0rd!;TrustServerCertificate=true;Database=dbrelay_soak"
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-dotnet@v6
@@ -50,24 +77,39 @@ jobs:
       - name: Settings
         id: settings
         run: |
-          minutes="${{ inputs.minutes }}"; rate="${{ inputs.rate }}"; workers="${{ inputs.workers }}"
+          provider="${{ inputs.provider }}"; minutes="${{ inputs.minutes }}"; rate="${{ inputs.rate }}"; workers="${{ inputs.workers }}"
+          provider="${provider:-Oracle}"
+          echo "provider=$provider" >> "$GITHUB_OUTPUT"
+          echo "report=soak-$(echo "$provider" | tr '[:upper:]' '[:lower:]').md" >> "$GITHUB_OUTPUT"
           echo "minutes=${minutes:-320}" >> "$GITHUB_OUTPUT"; echo "rate=${rate:-1.7}" >> "$GITHUB_OUTPUT"; echo "workers=${workers:-3}" >> "$GITHUB_OUTPUT"
-          echo "Soak: ${minutes:-320} minutes, rate ${rate:-1.7}, ${workers:-3} workers"
+          echo "Soak: $provider, ${minutes:-320} minutes, rate ${rate:-1.7}, ${workers:-3} workers"
+      - name: Create the SQL Server database
+        if: steps.settings.outputs.provider == 'SqlServer'
+        run: >-
+          docker exec ${{ job.services.mssql.id }} /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P "$MSSQL_SA_PASSWORD" -C -b
+          -Q "CREATE DATABASE dbrelay_soak; SELECT @@VERSION"
+      - name: Record the server version
+        run: |
+          case "${{ steps.settings.outputs.provider }}" in
+            PostgreSql) docker exec ${{ job.services.postgres.id }} psql -U postgres -At -c "SELECT version()" ;;
+            SqlServer) docker exec ${{ job.services.mssql.id }} /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P "$MSSQL_SA_PASSWORD" -C -h -1 -Q "SET NOCOUNT ON; SELECT @@VERSION" ;;
+            *) echo "Oracle Database 23ai Free (gvenzl/oracle-free:23-slim-faststart)" ;;
+          esac
       - name: Build the soak harness
         run: dotnet build tests/DbRelay.Soak -c Release
       - name: Soak
         run: >-
-          dotnet tests/DbRelay.Soak/bin/Release/net10.0/DbRelay.Soak.dll coordinator --provider Oracle
+          dotnet tests/DbRelay.Soak/bin/Release/net10.0/DbRelay.Soak.dll coordinator --provider ${{ steps.settings.outputs.provider }}
           --minutes ${{ steps.settings.outputs.minutes }} --workers ${{ steps.settings.outputs.workers }}
-          --rate ${{ steps.settings.outputs.rate }} --report soak-oracle.md
+          --rate ${{ steps.settings.outputs.rate }} --report ${{ steps.settings.outputs.report }}
       - name: Report
         if: always()
-        run: cat soak-oracle.md || true
+        run: cat ${{ steps.settings.outputs.report }} || true
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: soak-oracle
+          name: soak-${{ steps.settings.outputs.provider }}
           path: |
-            soak-oracle.md
+            soak-*.md
             /tmp/dbrelay-soak_*/*.log
           if-no-files-found: warn
