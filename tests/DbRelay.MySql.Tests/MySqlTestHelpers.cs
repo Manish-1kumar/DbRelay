@@ -30,4 +30,35 @@ internal static class MySqlTestHelpers
         var now = await connection.ExecuteScalarAsync<DateTime>("SELECT UTC_TIMESTAMP(6)");
         return new DateTimeOffset(DateTime.SpecifyKind(now, DateTimeKind.Utc), TimeSpan.Zero);
     }
+
+    /// <summary>The session's isolation level, for example <c>REPEATABLE-READ</c>.</summary>
+    public static async Task<string> IsolationAsync(MySqlConnector.MySqlConnection connection)
+    {
+        try
+        {
+            return await connection.ExecuteScalarAsync<string>("SELECT @@session.transaction_isolation") ?? string.Empty;
+        }
+        catch (MySqlConnector.MySqlException)
+        {
+            return await connection.ExecuteScalarAsync<string>("SELECT @@session.tx_isolation") ?? string.Empty; // MariaDB before 11.1
+        }
+    }
+
+    /// <summary>
+    /// Whether the session has a transaction in progress. MySQL and MariaDB refuse to change the next transaction's characteristics
+    /// while one is open (error 1568). It looks only at this session; information_schema.INNODB_TRX is server-wide and flaky under
+    /// parallel tests. The probe leaves the next transaction's isolation level at READ COMMITTED.
+    /// </summary>
+    public static async Task<bool> InTransactionAsync(MySqlConnector.MySqlConnection connection)
+    {
+        try
+        {
+            await connection.ExecuteAsync("SET TRANSACTION ISOLATION LEVEL READ COMMITTED");
+            return false;
+        }
+        catch (MySqlConnector.MySqlException exception) when (exception.Number == 1568)
+        {
+            return true;
+        }
+    }
 }

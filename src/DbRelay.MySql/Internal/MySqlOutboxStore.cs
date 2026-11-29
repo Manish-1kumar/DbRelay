@@ -10,9 +10,11 @@ namespace DbRelay.MySql.Internal;
 /// <summary>
 /// The MySQL / MariaDB <see cref="IOutboxStore"/>. Single-row transitions are autocommitted statements guarded by the lock token;
 /// claims, batched acknowledgements, cleanup and bulk requeue run in short READ COMMITTED transactions on DbRelay's own
-/// connections. <see cref="InsertAsync"/> runs on the caller's connection and transaction.
+/// connections. <see cref="InsertAsync"/> runs on the caller's connection and transaction. Per-key ordering (ADR 0007): keyed
+/// inserts lock and advance the key's row in the insert's transaction, and claims take only the first Pending or Processing
+/// message of each key.
 /// </summary>
-internal sealed class MySqlOutboxStore : IOutboxStore, IOutboxBatchStore
+internal sealed class MySqlOutboxStore : IOutboxStore, IOutboxBatchStore, IOrderedOutboxStore
 {
     /// <summary>Upper bound for intervals (about 54 years), far beyond any configurable delay or lease.</summary>
     private static readonly TimeSpan MaxInterval = TimeSpan.FromDays(20000);
@@ -82,9 +84,22 @@ internal sealed class MySqlOutboxStore : IOutboxStore, IOutboxBatchStore
                 }
             }
 
-            // Exactly the caller's connection and transaction; DbRelay never opens, closes, commits, rolls back or disposes them.
-            await CheckPacketSizeAsync(mySqlConnection, (MySqlTransaction?)transaction, records, cancellationToken).ConfigureAwait(false);
-            await InsertCoreAsync(mySqlConnection, (MySqlTransaction?)transaction, records, cancellationToken).ConfigureAwait(false);
+            // Exactly the caller's connection and transaction; DbRelay never opens, closes, commits, rolls back or disposes them. With
+            // no transaction passed, a keyed insert runs in a transaction of DbRelay's own on that connection (ADR 0007).
+            var callerTransaction = (MySqlTransaction?)transaction;
+            await CheckPacketSizeAsync(mySqlConnection, callerTransaction, records, cancellationToken).ConfigureAwait(false);
+            if (!HasOrderingKey(records))
+            {
+                await InsertCoreAsync(mySqlConnection, callerTransaction, records, cancellationToken).ConfigureAwait(false);
+            }
+            else if (callerTransaction is not null)
+            {
+                await InsertKeyedCoreAsync(mySqlConnection, callerTransaction, records, cancellationToken).ConfigureAwait(false);
+            }
+            else
+            {
+                await InsertKeyedWithoutCallerTransactionAsync(mySqlConnection, records, cancellationToken).ConfigureAwait(false);
+            }
         }
         catch (InvalidOperationException exception) when (transaction is null && IsMissingTransactionError(exception))
         {
@@ -93,6 +108,16 @@ internal sealed class MySqlOutboxStore : IOutboxStore, IOutboxBatchStore
             throw new InvalidOperationException(
                 "The outbox insert was rejected because no transaction was passed while the connection has a transaction in progress. " +
                 "Pass that transaction to EnqueueAsync so the outbox row commits or rolls back with your business data. See the inner exception for MySqlConnector's message.",
+                exception);
+        }
+        catch (MySqlException exception) when (transaction is null && exception.Number == MySqlConnectionSource.TransactionInProgressErrorNumber)
+        {
+            // ADR 0007: a keyed insert without a transaction begins its own, which the server refused because one is already in
+            // progress (begun in SQL, or with autocommit off). Nothing was begun or committed; the caller's transaction is intact.
+            throw new InvalidOperationException(
+                "The outbox insert was rejected because no transaction was passed while the connection has a transaction in progress " +
+                "(begun with SQL or with autocommit off). Pass that transaction to EnqueueAsync so the outbox row commits or rolls back with your " +
+                "business data. Nothing was written, and the transaction in progress was not changed.",
                 exception);
         }
         catch (MySqlException exception) when (cancellationToken.IsCancellationRequested)
@@ -104,14 +129,41 @@ internal sealed class MySqlOutboxStore : IOutboxStore, IOutboxBatchStore
     public Task InsertStandaloneAsync(IReadOnlyList<OutboxRecord> records, CancellationToken cancellationToken)
     {
         ValidateBatch(records);
-        return _connections.ExecuteAsync(
+        if (!HasOrderingKey(records))
+        {
+            return _connections.ExecuteAsync(
+                async (connection, ct) =>
+                {
+                    await CheckPacketSizeAsync(connection, null, records, ct).ConfigureAwait(false);
+                    await InsertCoreAsync(connection, null, records, ct).ConfigureAwait(false);
+                    return true;
+                },
+                cancellationToken);
+        }
+
+        // ADR 0007: the key lock and the rows commit together, in a short READ COMMITTED transaction on DbRelay's own connection.
+        // A retry after error 1213, 1205 or 1020 runs the whole transaction again: the server has rolled it back.
+        return _connections.ExecuteInTransactionAsync(
             async (connection, ct) =>
             {
                 await CheckPacketSizeAsync(connection, null, records, ct).ConfigureAwait(false);
-                await InsertCoreAsync(connection, null, records, ct).ConfigureAwait(false);
+                await InsertKeyedCoreAsync(connection, null, records, ct).ConfigureAwait(false);
                 return true;
             },
             cancellationToken);
+    }
+
+    private static bool HasOrderingKey(IReadOnlyList<OutboxRecord> records)
+    {
+        foreach (var record in records)
+        {
+            if (record.OrderingKey is not null)
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /// <summary>
@@ -152,7 +204,8 @@ internal sealed class MySqlOutboxStore : IOutboxStore, IOutboxBatchStore
         foreach (var record in records)
         {
             estimate += StatementBytesPerRow + EscapedLength(record.Payload.Span) + EscapedLength(record.MessageType) + EscapedLength(record.ContentType)
-                + EscapedLength(record.Destination) + EscapedLength(record.HeadersJson) + EscapedLength(record.CorrelationId) + EscapedLength(record.CausationId);
+                + EscapedLength(record.Destination) + EscapedLength(record.HeadersJson) + EscapedLength(record.CorrelationId) + EscapedLength(record.CausationId)
+                + (OrderingKeyCopies * EscapedLength(record.OrderingKey));
         }
 
         var limit = await GetMaxAllowedPacketAsync(connection, transaction, cancellationToken).ConfigureAwait(false);
@@ -164,12 +217,18 @@ internal sealed class MySqlOutboxStore : IOutboxStore, IOutboxBatchStore
         }
     }
 
-    /// <summary>Statement text per row (column list share, UNHEX, COALESCE and the parameter placeholders' values), generously.</summary>
+    /// <summary>
+    /// Statement text per row (column list share, UNHEX, COALESCE and the parameter placeholders' values), generously. It also covers
+    /// a keyed row's key lookup and its share of the key upserts (ADR 0007), whose key values are counted separately.
+    /// </summary>
     private const int StatementBytesPerRow = 600;
+
+    /// <summary>A keyed row's key is sent up to three times: stored, looked up, and in its key's upsert.</summary>
+    private const int OrderingKeyCopies = 3;
 
     private static int TextLength(OutboxRecord record) =>
         record.MessageType.Length + record.ContentType.Length + (record.Destination?.Length ?? 0) + (record.HeadersJson?.Length ?? 0)
-        + (record.CorrelationId?.Length ?? 0) + (record.CausationId?.Length ?? 0);
+        + (record.CorrelationId?.Length ?? 0) + (record.CausationId?.Length ?? 0) + (OrderingKeyCopies * (record.OrderingKey?.Length ?? 0));
 
     /// <summary>
     /// The bytes a value takes in the statement text: its length plus one for every byte that MySQL string escaping may double
@@ -234,7 +293,8 @@ internal sealed class MySqlOutboxStore : IOutboxStore, IOutboxBatchStore
 
     /// <summary>
     /// One multi-row INSERT per <see cref="OutboxLimits.MaxEnqueueBatchSize"/> rows, each atomic on its own, so DbRelay never begins,
-    /// commits or rolls back a transaction. DbRelay limits one enqueue call to that many messages, so a call is one statement.
+    /// commits or rolls back a transaction for records without an ordering key. DbRelay limits one enqueue call to that many
+    /// messages, so a call is one statement.
     /// </summary>
     private async Task InsertCoreAsync(MySqlConnection connection, MySqlTransaction? transaction, IReadOnlyList<OutboxRecord> records, CancellationToken cancellationToken)
     {
@@ -244,26 +304,172 @@ internal sealed class MySqlOutboxStore : IOutboxStore, IOutboxBatchStore
             var command = _connections.CreateCommand(connection, _sql.GetInsert(count), transaction);
             await using (command.ConfigureAwait(false))
             {
-                var parameters = command.Parameters;
                 for (var i = 0; i < count; i++)
                 {
-                    var record = records[start + i];
-                    var n = i.ToString(CultureInfo.InvariantCulture);
-                    parameters.Add(Hex("@id" + n, record.Id));
-                    parameters.Add(Text("@mt" + n, record.MessageType));
-                    parameters.Add(Text("@de" + n, record.Destination));
-                    parameters.Add(new MySqlParameter("@pl" + n, MySqlDbType.LongBlob) { Value = ToArray(record.Payload) });
-                    parameters.Add(Text("@ct" + n, record.ContentType));
-                    parameters.Add(LongText("@hd" + n, record.HeadersJson));
-                    parameters.Add(Text("@co" + n, record.CorrelationId));
-                    parameters.Add(Text("@ca" + n, record.CausationId));
-                    parameters.Add(Timestamp("@da" + n, record.DeliverAt?.UtcDateTime));
-                    parameters.Add(Number("@dl" + n, record.Delay is { } delay ? ToMicroseconds(delay) : null));
+                    AddRecordParameters(command.Parameters, i.ToString(CultureInfo.InvariantCulture), records[start + i]);
                 }
 
                 await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
             }
         }
+    }
+
+    /// <summary>
+    /// ADR 0007: the insert of a call with ordering keys (see <see cref="MySqlOutboxSql.GetKeyedInsert"/>), as one command. It must
+    /// run inside a transaction, the caller's or DbRelay's own, so that the key rows stay locked until the rows commit or roll back:
+    /// concurrent transactions for one key then wait for each other and get their sequence numbers in commit order.
+    /// </summary>
+    private async Task InsertKeyedCoreAsync(MySqlConnection connection, MySqlTransaction? transaction, IReadOnlyList<OutboxRecord> records, CancellationToken cancellationToken)
+    {
+        var plan = KeyedInsertPlan.Create(records);
+        var command = _connections.CreateCommand(connection, _sql.GetKeyedInsert(plan.Keys.Count, records.Count), transaction);
+        await using (command.ConfigureAwait(false))
+        {
+            var parameters = command.Parameters;
+            for (var g = 0; g < plan.Keys.Count; g++)
+            {
+                var n = g.ToString(CultureInfo.InvariantCulture);
+                parameters.Add(Text("@k" + n, plan.Keys[g]));
+                parameters.Add(Number("@n" + n, plan.Counts[g]));
+            }
+
+            for (var i = 0; i < records.Count; i++)
+            {
+                var record = records[i];
+                var n = i.ToString(CultureInfo.InvariantCulture);
+                AddRecordParameters(parameters, n, record);
+                var group = plan.Groups[i];
+                parameters.Add(Text("@ok" + n, record.OrderingKey));
+                parameters.Add(Text("@ks" + n, group < 0 ? null : plan.Keys[group]));
+                parameters.Add(Number("@os" + n, group < 0 ? null : plan.Offsets[i]));
+            }
+
+            await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+        }
+    }
+
+    /// <summary>
+    /// ADR 0007: a keyed insert on a caller's connection to which no transaction was passed. The key lock and the rows must still
+    /// commit together, so DbRelay begins its own transaction on that connection (guarded so that it never commits a transaction
+    /// already in progress, see <see cref="MySqlConnectionSource.BeginOnCallerConnectionAsync"/>), and commits it, or rolls it back
+    /// after a failure. It never commits, rolls back or disposes a transaction the caller began.
+    /// </summary>
+    private async Task InsertKeyedWithoutCallerTransactionAsync(MySqlConnection connection, IReadOnlyList<OutboxRecord> records, CancellationToken cancellationToken)
+    {
+        // Outside the try: if this fails, DbRelay's transaction was not begun, and a rollback could end the caller's.
+        await _connections.BeginOnCallerConnectionAsync(connection, cancellationToken).ConfigureAwait(false);
+        try
+        {
+            await InsertKeyedCoreAsync(connection, null, records, cancellationToken).ConfigureAwait(false);
+            await _connections.CommitAsync(connection, cancellationToken).ConfigureAwait(false);
+        }
+        catch
+        {
+            await _connections.RollbackAsync(connection).ConfigureAwait(false);
+            throw;
+        }
+    }
+
+    /// <summary>The ten parameters of one row of <see cref="MySqlOutboxSql.GetInsert"/>, with suffix <paramref name="n"/>.</summary>
+    private static void AddRecordParameters(MySqlParameterCollection parameters, string n, OutboxRecord record)
+    {
+        parameters.Add(Hex("@id" + n, record.Id));
+        parameters.Add(Text("@mt" + n, record.MessageType));
+        parameters.Add(Text("@de" + n, record.Destination));
+        parameters.Add(new MySqlParameter("@pl" + n, MySqlDbType.LongBlob) { Value = ToArray(record.Payload) });
+        parameters.Add(Text("@ct" + n, record.ContentType));
+        parameters.Add(LongText("@hd" + n, record.HeadersJson));
+        parameters.Add(Text("@co" + n, record.CorrelationId));
+        parameters.Add(Text("@ca" + n, record.CausationId));
+        parameters.Add(Timestamp("@da" + n, record.DeliverAt?.UtcDateTime));
+        parameters.Add(Number("@dl" + n, record.Delay is { } delay ? ToMicroseconds(delay) : null));
+    }
+
+    /// <summary>
+    /// The keys of one insert call and each row's place among them (ADR 0007). <see cref="Keys"/> holds one value per distinct key,
+    /// sorted ordinally, which is the order the key rows are locked in, so two calls never lock the same keys in opposite orders.
+    /// <see cref="Groups"/> maps each row to its key's index (-1 without a key); <see cref="Offsets"/> is the number of the key's
+    /// rows after that row in the call, so its sequence is the key's new <c>last_seq</c> minus its offset: list order within the call.
+    /// </summary>
+    /// <remarks>
+    /// Keys are compared as the key columns compare them: <c>utf8mb4_bin</c> is a PAD SPACE collation, so keys that differ only by
+    /// trailing spaces are one key in the database and one group here. Otherwise two groups would share one key row and get the
+    /// same sequence numbers. Each row still stores its own key; the lookup uses the group's key, exactly as upserted.
+    /// </remarks>
+    private sealed class KeyedInsertPlan
+    {
+        private KeyedInsertPlan(List<string> keys, long[] counts, int[] groups, long[] offsets)
+        {
+            Keys = keys;
+            Counts = counts;
+            Groups = groups;
+            Offsets = offsets;
+        }
+
+        public List<string> Keys { get; }
+
+        public long[] Counts { get; }
+
+        public int[] Groups { get; }
+
+        public long[] Offsets { get; }
+
+        public static KeyedInsertPlan Create(IReadOnlyList<OutboxRecord> records)
+        {
+            var keys = new List<string>();
+            var distinct = new HashSet<string>(PadSpaceOrdinalComparer.Instance);
+            foreach (var record in records)
+            {
+                if (record.OrderingKey is { } key && distinct.Add(key))
+                {
+                    keys.Add(key);
+                }
+            }
+
+            keys.Sort(PadSpaceOrdinalComparer.Instance);
+            var index = new Dictionary<string, int>(keys.Count, PadSpaceOrdinalComparer.Instance);
+            for (var g = 0; g < keys.Count; g++)
+            {
+                index.Add(keys[g], g);
+            }
+
+            var counts = new long[keys.Count];
+            var groups = new int[records.Count];
+            for (var i = 0; i < records.Count; i++)
+            {
+                groups[i] = records[i].OrderingKey is { } key ? index[key] : -1;
+                if (groups[i] >= 0)
+                {
+                    counts[groups[i]]++;
+                }
+            }
+
+            var offsets = new long[records.Count];
+            var seen = new long[keys.Count];
+            for (var i = 0; i < records.Count; i++)
+            {
+                if (groups[i] >= 0)
+                {
+                    offsets[i] = counts[groups[i]] - ++seen[groups[i]];
+                }
+            }
+
+            return new KeyedInsertPlan(keys, counts, groups, offsets);
+        }
+    }
+
+    /// <summary>Ordinal comparison that ignores trailing spaces, as the PAD SPACE collation <c>utf8mb4_bin</c> does.</summary>
+    private sealed class PadSpaceOrdinalComparer : IEqualityComparer<string>, IComparer<string>
+    {
+        public static readonly PadSpaceOrdinalComparer Instance = new();
+
+        public int Compare(string? x, string? y) => Trimmed(x).SequenceCompareTo(Trimmed(y));
+
+        public bool Equals(string? x, string? y) => Trimmed(x).SequenceEqual(Trimmed(y));
+
+        public int GetHashCode(string obj) => string.GetHashCode(Trimmed(obj), StringComparison.Ordinal);
+
+        private static ReadOnlySpan<char> Trimmed(string? value) => value.AsSpan().TrimEnd(' ');
     }
 
     // ---- Claim and transitions -------------------------------------------------------------------------------------
@@ -280,8 +486,10 @@ internal sealed class MySqlOutboxStore : IOutboxStore, IOutboxBatchStore
         return _connections.ExecuteInTransactionAsync<IReadOnlyList<OutboxMessageDetails>>(
             async (connection, ct) =>
             {
-                // 1. Lock due candidates in claim order, skipping rows other claimers hold.
+                // 1. Lock due candidates in claim order, skipping rows other claimers hold, and only the first Pending or
+                // Processing message of each ordering key (ADR 0007).
                 var chosen = new List<Guid>(request.BatchSize);
+                var keyed = new List<(Guid Id, string Key, long Sequence)>();
                 var candidates = _connections.CreateCommand(connection, _sql.ClaimCandidates);
                 await using (candidates.ConfigureAwait(false))
                 {
@@ -299,8 +507,13 @@ internal sealed class MySqlOutboxStore : IOutboxStore, IOutboxBatchStore
                                 break;
                             }
 
-                            chosen.Add(ParseId(reader.GetString(0)));
+                            var id = ParseId(reader.GetString(0));
+                            chosen.Add(id);
                             bytes += reader.IsDBNull(1) ? 0 : reader.GetInt64(1);
+                            if (!reader.IsDBNull(2) && !reader.IsDBNull(3))
+                            {
+                                keyed.Add((id, reader.GetString(2), reader.GetInt64(3)));
+                            }
                         }
                     }
                 }
@@ -315,15 +528,26 @@ internal sealed class MySqlOutboxStore : IOutboxStore, IOutboxBatchStore
                     await Task.Delay(ClaimTestPause, ct).ConfigureAwait(false);
                 }
 
-                // 3. Lease them and count the attempt.
+                // 3. Lease them and count the attempt. With keyed candidates, the lease re-checks that each is still the first of its
+                // key, against rows committed up to now (see MySqlOutboxSql.GetClaimUpdate); a batch without keys skips that.
                 var bucket = MySqlOutboxSql.BucketFor(chosen.Count);
-                var lease = _connections.CreateCommand(connection, _sql.GetClaimUpdate(bucket));
+                var keyedBucket = keyed.Count == 0 ? 0 : MySqlOutboxSql.BucketFor(keyed.Count);
+                var lease = _connections.CreateCommand(connection, _sql.GetClaimUpdate(bucket, keyedBucket));
                 await using (lease.ConfigureAwait(false))
                 {
                     AddIds(lease.Parameters, chosen, bucket);
                     lease.Parameters.Add(Hex("@lock_token", request.LockToken));
                     lease.Parameters.Add(Text("@worker_id", Truncate(request.WorkerId, OutboxLimits.MaxWorkerIdLength)));
                     lease.Parameters.Add(Number("@lease_us", ToMicroseconds(request.LeaseDuration)));
+                    for (var j = 0; j < keyedBucket; j++)
+                    {
+                        var candidate = keyed[Math.Min(j, keyed.Count - 1)]; // pad by repeating the last candidate
+                        var n = j.ToString(CultureInfo.InvariantCulture);
+                        lease.Parameters.Add(Hex("@c" + n, candidate.Id));
+                        lease.Parameters.Add(Text("@k" + n, candidate.Key));
+                        lease.Parameters.Add(Number("@s" + n, candidate.Sequence));
+                    }
+
                     await lease.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
                 }
 
@@ -503,6 +727,68 @@ internal sealed class MySqlOutboxStore : IOutboxStore, IOutboxBatchStore
 
             total += deleted;
             if (deleted < chunk)
+            {
+                break;
+            }
+        }
+
+        return total;
+    }
+
+    /// <summary>
+    /// ADR 0007: deletes idle key rows in chunks, each in its own short READ COMMITTED transaction: lock up to a chunk of idle keys
+    /// that have no Pending or Processing message, skipping keys an enqueuer holds (see <see cref="MySqlOutboxSql.SelectIdleKeys"/>),
+    /// then delete exactly those rows. Times come from the database clock.
+    /// </summary>
+    public async Task<int> DeleteIdleOrderingKeysAsync(TimeSpan olderThan, int maxCount, CancellationToken cancellationToken)
+    {
+        ArgumentOutOfRangeException.ThrowIfLessThan(olderThan, TimeSpan.Zero);
+        ArgumentOutOfRangeException.ThrowIfLessThan(maxCount, 1);
+
+        var total = 0;
+        while (total < maxCount)
+        {
+            var chunk = Math.Min(maxCount - total, MySqlOutboxSql.MaxKeysPerDelete);
+            var (locked, deleted) = await _connections.ExecuteInTransactionAsync(
+                async (connection, ct) =>
+                {
+                    var keys = new List<string>(chunk);
+                    var select = _connections.CreateCommand(connection, _sql.SelectIdleKeys);
+                    await using (select.ConfigureAwait(false))
+                    {
+                        select.Parameters.Add(Number("@older_than_us", ToMicroseconds(olderThan)));
+                        select.Parameters.Add(Number("@max_count", chunk));
+                        var reader = await select.ExecuteReaderAsync(ct).ConfigureAwait(false);
+                        await using (reader.ConfigureAwait(false))
+                        {
+                            while (await reader.ReadAsync(ct).ConfigureAwait(false))
+                            {
+                                keys.Add(reader.GetString(0));
+                            }
+                        }
+                    }
+
+                    if (keys.Count == 0)
+                    {
+                        return (0, 0);
+                    }
+
+                    var bucket = MySqlOutboxSql.BucketFor(keys.Count);
+                    var delete = _connections.CreateCommand(connection, _sql.GetDeleteKeys(bucket));
+                    await using (delete.ConfigureAwait(false))
+                    {
+                        for (var i = 0; i < bucket; i++)
+                        {
+                            delete.Parameters.Add(Text("@k" + i.ToString(CultureInfo.InvariantCulture), keys[Math.Min(i, keys.Count - 1)])); // pad by repeating the last key
+                        }
+
+                        return (keys.Count, await delete.ExecuteNonQueryAsync(ct).ConfigureAwait(false));
+                    }
+                },
+                cancellationToken).ConfigureAwait(false);
+
+            total += deleted;
+            if (locked < chunk)
             {
                 break;
             }
@@ -751,6 +1037,8 @@ internal sealed class MySqlOutboxStore : IOutboxStore, IOutboxBatchStore
         DeliveredAt = GetNullableUtc(reader, 15),
         DeadLetteredAt = GetNullableUtc(reader, 16),
         LastError = GetNullableString(reader, 17),
+        OrderingKey = GetNullableString(reader, 18),
+        OrderingSequence = reader.IsDBNull(19) ? null : reader.GetInt64(19),
     };
 
     private static string? GetNullableString(DbDataReader reader, int ordinal) => reader.IsDBNull(ordinal) ? null : reader.GetString(ordinal);
