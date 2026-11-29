@@ -101,12 +101,13 @@ Oracle does not store, so each index stays as small as a partial index would be.
 
 | Operation | Needs |
 |---|---|
-| Enqueue (your connection) | `INSERT` on the outbox table |
-| Dispatcher, cleanup, admin, health check | `SELECT, INSERT, UPDATE, DELETE` on the outbox table |
-| `EnsureCreatedAsync` | `CREATE TABLE` in the schema (or `CREATE ANY TABLE` and `CREATE ANY INDEX` for another schema), a tablespace quota, and `SELECT, INSERT` on `DBRELAY_SCHEMA_VERSION` |
+| Enqueue (your connection) | `INSERT` on the outbox table; with an `OrderingKey`, also `SELECT, INSERT, UPDATE` on the key table (`OUTBOX_MESSAGES_KEYS`) |
+| Dispatcher, cleanup, admin, health check | `SELECT, INSERT, UPDATE, DELETE` on the outbox table and on the key table (the health check also checks the key table's index) |
+| `EnsureCreatedAsync` | `CREATE TABLE` in the schema (or `CREATE ANY TABLE`, `CREATE ANY INDEX` and `ALTER ANY TABLE` for another schema), a tablespace quota, and `SELECT, INSERT, UPDATE` on `DBRELAY_SCHEMA_VERSION` (the upgrade to version 2 adds columns, an index and the key table) |
 
 ```sql
 GRANT SELECT, INSERT, UPDATE, DELETE ON APP.OUTBOX_MESSAGES TO APP_RUNTIME;
+GRANT SELECT, INSERT, UPDATE, DELETE ON APP.OUTBOX_MESSAGES_KEYS TO APP_RUNTIME;
 ```
 
 ## Useful queries

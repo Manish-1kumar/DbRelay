@@ -305,9 +305,12 @@ initial delay, ×2 and a 5 min cap. Every option, with its valid range, is in [d
 - **Use `OutboxMessage.Id` as the idempotency key.** It is stable across every attempt and redelivery. It is a UUIDv7 by
   default, or your own value via `EnqueueOptions.MessageId`. Receivers must be idempotent: deduplicate on it, as
   `CustomHandler.Sample` does with the `Idempotency-Key` header.
-- **No ordering guarantee.** Claims are roughly ordered by due time, but concurrency, several workers and retries reorder
-  messages. In the recorded PostgreSQL sample run, two messages were delivered in the opposite order to the one they were
-  enqueued in.
+- **No ordering guarantee by default.** Claims are roughly ordered by due time, but concurrency, several workers and retries
+  reorder messages. In the recorded PostgreSQL sample run, two messages were delivered in the opposite order to the one they
+  were enqueued in.
+- **Per-key ordering when you ask for it** (0.4.0). Messages that share an `EnqueueOptions.OrderingKey`, such as an order
+  ID, are delivered one at a time in the order their transactions committed. Different keys still run in parallel. See
+  [docs/ordering.md](docs/ordering.md).
 - **Only committed messages are delivered.** A rolled-back or never-committed transaction leaves nothing to deliver.
 - **Crashes are bounded.** If a worker dies mid-delivery, its claim expires after `LeaseDuration` (database clock) and the
   message is claimed again with `Attempt` incremented. Attempts are counted when a message is claimed. A message that crashes
@@ -377,7 +380,8 @@ the dispatcher is not running, its last polls failed, or it has made no progress
 
 ## Limitations
 
-- **At-least-once only**, with **no ordering** guarantee. Per-key ordering is on the roadmap.
+- **At-least-once only.** Messages are not ordered unless they share an ordering key, and a key delivers one message at a
+  time ([docs/ordering.md](docs/ordering.md)).
 - **One delivery handler per application.**
 - **Polling.** Latency is bounded by `PollingInterval` (default 1 s). There are no LISTEN/NOTIFY wake-ups yet.
 - **Tested on PostgreSQL 15-18, SQL Server 2019, 2022 and 2025, Oracle 21c XE and 23ai Free, MySQL 8.0, 8.4 and 9.7, and MariaDB
@@ -427,6 +431,7 @@ want a small dependency whose failure behaviour is documented and tested.
 | [SQL Server](docs/sqlserver.md) | RCSI, index hints, `QUOTED_IDENTIFIER`, `sqlcmd -I` |
 | [Oracle](docs/oracle.md) | Schemas are users, function-based indexes, empty strings |
 | [MySQL and MariaDB](docs/mysql.md) | Schemas are databases, generated-column indexes, `max_allowed_packet` |
+| [Per-key ordering](docs/ordering.md) | Ordering keys: the guarantee, locks, throughput, upgrading |
 | [Reliability](docs/reliability.md) | Every guarantee and the test that proves it |
 | [Troubleshooting](docs/troubleshooting.md) | Stuck messages, lost leases, dead letters, health states, requeue |
 | [Migrating from a hand-rolled outbox](docs/migrating-from-hand-rolled-outbox.md) | The classic bugs and how DbRelay handles them |
@@ -434,7 +439,7 @@ want a small dependency whose failure behaviour is documented and tested.
 
 ## Roadmap
 
-Planned for 0.x, and designed for but not built yet: per-key ordering, LISTEN/NOTIFY wake-ups for lower latency, optional
+Planned for 0.x, and designed for but not built yet: LISTEN/NOTIFY wake-ups for lower latency, optional
 transport packages (RabbitMQ, Kafka, Azure Service Bus, HTTP), an inbox for consumer deduplication, and management endpoints.
 Breadth comes after the core contract is proven in production. Version 1.0 will follow real-world feedback.
 

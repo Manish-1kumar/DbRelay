@@ -110,12 +110,13 @@ The provider test `Claim_cleanup_dead_letter_and_statistics_plans_use_the_genera
 
 | Operation | Needs |
 |---|---|
-| Enqueue (your connection) | `INSERT` on the outbox table |
-| Dispatcher, cleanup, admin, health check | `SELECT, INSERT, UPDATE, DELETE` on the outbox table |
-| `EnsureCreatedAsync` | `CREATE` on the database, and `SELECT, INSERT` on `dbrelay_schema_version` |
+| Enqueue (your connection) | `INSERT` on the outbox table; with an `OrderingKey`, also `SELECT, INSERT, UPDATE` on the key table (`outbox_messages_keys`) |
+| Dispatcher, cleanup, admin, health check | `SELECT, INSERT, UPDATE, DELETE` on the outbox table and on the key table |
+| `EnsureCreatedAsync` | `CREATE`, `ALTER` and `INDEX` on the database, and `SELECT, INSERT, UPDATE` on `dbrelay_schema_version` (the upgrade to version 2 adds columns, an index and the key table) |
 
 ```sql
 GRANT SELECT, INSERT, UPDATE, DELETE ON app.outbox_messages TO 'app_runtime'@'%';
+GRANT SELECT, INSERT, UPDATE, DELETE ON app.outbox_messages_keys TO 'app_runtime'@'%';
 ```
 
 ## Useful queries

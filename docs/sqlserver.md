@@ -115,12 +115,13 @@ Operational consequences:
 
 | Operation | Needs |
 |---|---|
-| Enqueue (your connection) | `INSERT` on the outbox table |
-| Dispatcher, cleanup, admin, health check | `SELECT, INSERT, UPDATE, DELETE` on the outbox table |
-| `EnsureCreatedAsync` | `CREATE SCHEMA` (if the schema does not exist), `CREATE TABLE`, `ALTER` on the schema, and `SELECT, INSERT` on `schema_version` |
+| Enqueue (your connection) | `INSERT` on the outbox table; with an `OrderingKey`, also `SELECT, INSERT, UPDATE` on the key table (`outbox_messages_keys`) |
+| Dispatcher, cleanup, admin, health check | `SELECT, INSERT, UPDATE, DELETE` on the outbox table and on the key table |
+| `EnsureCreatedAsync` | `CREATE SCHEMA` (if the schema does not exist), `CREATE TABLE`, `ALTER` on the schema, and `SELECT, INSERT, UPDATE` on `schema_version` (the upgrade to version 2 adds columns, an index and the key table) |
 
 ```sql
 GRANT SELECT, INSERT, UPDATE, DELETE ON [dbrelay].[outbox_messages] TO [app_user];
+GRANT SELECT, INSERT, UPDATE, DELETE ON [dbrelay].[outbox_messages_keys] TO [app_user];
 ```
 
 ## Connections and transactions

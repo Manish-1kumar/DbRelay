@@ -30,8 +30,12 @@ outcome is recorded as Delivered or the message is dead-lettered. **Duplicates a
 
 Consumers must be idempotent. `OutboxMessage.Id` is the same on every attempt; use it as the deduplication key.
 
-There is **no ordering guarantee**. Claims are roughly ordered by due time, but concurrency within a process, several
-processes, and retries all reorder messages.
+There is **no ordering guarantee** for messages without an ordering key. Claims are roughly ordered by due time, but
+concurrency within a process, several processes, and retries all reorder messages.
+
+Messages that share an `OrderingKey` (0.4.0) are delivered one at a time, in the order their transactions committed. A
+message is not delivered until every earlier message with its key has been delivered or dead-lettered. See
+[ordering.md](ordering.md) and the "Per-key ordering" guarantees below.
 
 ## Guarantees and the tests that prove them
 
@@ -152,6 +156,23 @@ processes, and retries all reorder messages.
 | Claims use the claim index | PG provider `Claim_query_can_use_the_partial_claim_index`; SQL provider `Claim_cleanup_requeue_and_statistics_plans_use_the_filtered_indexes` |
 | Invalid options fail host startup | Unit `OptionsValidationTests.Invalid_options_fail_host_startup`, `Lease_must_be_at_least_twice_the_delivery_timeout` |
 | Retention deletes only delivered messages older than the retention | Conformance `DeleteDelivered_respects_retention_and_status` |
+
+### Per-key ordering (ADR 0007, 0.4.0)
+
+| Guarantee | Tests |
+|---|---|
+| Only the first Pending or Processing message of each key is claimable; a batch never holds two messages of one key; messages without a key are not held back | Conformance `Ordering_claims_only_the_first_pending_message_of_each_key` |
+| A message waiting for a retry holds back the rest of its key | Conformance `Ordering_a_message_waiting_for_a_retry_holds_back_its_key` |
+| A dead-lettered message releases its key | Conformance `Ordering_a_dead_lettered_message_releases_its_key` |
+| An expired lease or a release keeps the order | Conformance `Ordering_an_expired_lease_or_a_release_keeps_the_order` |
+| A scheduled keyed message holds back its key until it is due and delivered | Conformance `Ordering_a_scheduled_message_holds_back_its_key_until_it_is_due` |
+| The messages of one `EnqueueManyAsync` call are ordered in list order | Conformance `Ordering_EnqueueMany_orders_the_messages_of_one_call_in_list_order` |
+| Overlapping transactions for one key wait for each other and are ordered by commit; a rollback leaves no gap | Conformance `Ordering_overlapping_transactions_for_one_key_are_ordered_by_commit`, `Ordering_a_rolled_back_enqueue_leaves_no_gap_in_its_key` |
+| Concurrent workers deliver each key in order, one message at a time | Conformance `Ordering_concurrent_workers_deliver_each_key_in_order_one_at_a_time`; Integration `OrderingTests.Two_hosts_deliver_every_key_in_commit_order_with_retries_and_concurrent_producers` |
+| Key and sequence are stored and returned by claims, `GetAsync` and `QueryAsync` | Conformance `Ordering_key_and_sequence_are_stored_and_returned` |
+| Idle keys are removed only when no message of the key is Pending or Processing | Conformance `Ordering_DeleteIdleOrderingKeys_removes_only_keys_without_pending_or_processing_messages` |
+| A version 1 schema is upgraded in place, keeping every row | Provider upgrade tests, such as `PostgreSqlUpgradeTests.EnsureCreated_upgrades_a_version_1_schema_and_keeps_its_rows` |
+| A key is never silently ignored by a provider that cannot order | Unit `Ordering_key_is_validated_and_needs_a_store_that_supports_it` |
 
 ## Guarantees enforced by design, without a dedicated test
 

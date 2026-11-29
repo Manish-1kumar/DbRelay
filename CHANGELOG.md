@@ -7,6 +7,27 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Upgrade notes
+
+- **Schema version 2 is required, even without ordering keys**, because the claim statement reads the new columns.
+  - `EnsureCreatedAsync()` upgrades a version 1 schema in place. It only adds objects and keeps every row.
+  - If you apply `GetCreateScript()` with a migration tool, apply the new script before you deploy.
+  - Upgrade every dispatcher before you enqueue messages with an ordering key.
+  - See [docs/ordering.md](docs/ordering.md#upgrading-from-03-or-earlier).
+
+### Added
+
+- **Per-key ordering** (ADR 0007), on every provider.
+  - `EnqueueOptions.OrderingKey` delivers messages that share a key one at a time, in the order their transactions
+    committed. Different keys and unkeyed messages are still delivered in parallel.
+  - `OutboxMessage.OrderingKey`, and `OutboxMessageDetails.OrderingKey` and `OrderingSequence`.
+  - A new storage capability, `IOrderedOutboxStore`. A provider without it refuses a key with `NotSupportedException`.
+  - Schema version 2 adds two nullable columns, an ordering index and a `{table}_keys` table.
+  - The maintenance service removes idle keys after `DeliveredRetention`.
+  - See [docs/ordering.md](docs/ordering.md).
+
+### Other
+
 - **MariaDB soak.** A 5 h 20 min soak of the 0.3.0 `DbRelay.MySql` code on MariaDB 11.8 passed 9/9 with 0 lost messages
   (`docs/soak/2026-11-28-mariadb-320min.md`). `soak-mysql.yml` takes an `image` input, so the same workflow runs MySQL or MariaDB.
 
