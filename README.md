@@ -390,7 +390,7 @@ the dispatcher is not running, its last polls failed, or it has made no progress
 - **SQL Server index hints.** DbRelay's statements name its indexes, so they **fail** (rather than slow down) if a DBA drops one
   (ADR 0002).
 - **SQL Server: `EnqueueManyAsync` without a transaction and with more than 200 messages** begins its own transaction on your
-  connection to stay all-or-nothing. That can conflict with an ambient `TransactionScope` enlistment.
+  connection to stay all-or-nothing. So does an enqueue with an `OrderingKey` and no transaction, on SQL Server and MySQL. That can conflict with an ambient `TransactionScope` enlistment.
 - **Wrapped connections are rejected.** Profiling wrappers such as MiniProfiler's `ProfiledDbConnection` fail the provider type
   check. Pass the inner `NpgsqlConnection` or `SqlConnection` and its transaction.
 - **Error text is stored.** Handler exception messages and reasons go into `last_error` (truncated to 2,000 characters) and the

@@ -135,6 +135,15 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON [dbrelay].[outbox_messages_keys] TO [app
 - **`EnqueueManyAsync` with no transaction and more than 200 messages** needs several statements. To stay all-or-nothing,
   DbRelay then begins and commits **its own** transaction on your connection (K9). If your connection is enlisted in an
   ambient `TransactionScope`, pass an explicit transaction or keep batches at 200 or fewer.
+- **An enqueue with an `OrderingKey` and no transaction** also runs in DbRelay's own short transaction on your connection,
+  because the key lock and the insert must commit together (K9). The same `TransactionScope` advice applies.
+- **Ordering keys.**
+  - The key table's primary key uses `IGNORE_DUP_KEY = ON`, so two transactions that use a new key at the same time never
+    fail with a duplicate-key error. The second one waits, then continues.
+  - Keys are compared with the column's collation. On the default case-insensitive collation, `Order-1` and `order-1` are
+    the same key. That makes ordering stricter, never wrong.
+  - Under `SNAPSHOT` isolation, two transactions that use one key at the same time can fail with error 3960, an update
+    conflict. Retry the transaction.
 - Wrapped connections (for example MiniProfiler's `ProfiledDbConnection`) are rejected (K10). Pass the inner `SqlConnection`
   and `SqlTransaction`.
 - Statistics (`GetStatisticsAsync`, gauges, threshold health checks) read with `READPAST`, so rows locked at that instant are

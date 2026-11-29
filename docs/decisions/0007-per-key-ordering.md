@@ -228,6 +228,34 @@ backlog. See the cost of option A.
 - Multiple delivery handlers.
 - An EF Core integration.
 
+## Implementation notes (2026-11-29)
+
+The providers differ in SQL and behave identically, as the conformance suite checks.
+
+- **PostgreSQL.**
+  - The keyed insert is one statement. A data-modifying CTE upserts the key rows in sorted order (`ON CONFLICT DO UPDATE`
+    reads the latest committed `last_seq` after a lock wait) and inserts the rows with their sequence numbers.
+  - The claim's `NOT EXISTS` uses the partial ordering index.
+- **SQL Server.**
+  - The keyed insert is an `UPDATE`, then `INSERT` loop per key, in sorted order, inside the insert's transaction.
+  - The key table's primary key uses `IGNORE_DUP_KEY = ON`, so the loser of a race on a new key gets an informational
+    message, not an error. `MERGE ... HOLDLOCK` was rejected: its key-range lock made the first use of *unrelated* new keys
+    wait for open transactions.
+  - The claim's head check reads with `READCOMMITTEDLOCK`. See the amendment in ADR 0002.
+- **Oracle.**
+  - The keyed insert is one anonymous PL/SQL block. A `reserve` procedure does `UPDATE ... RETURNING`, or an `INSERT` that
+    retries on `DUP_VAL_ON_INDEX`, per key in sorted order.
+  - The head check uses a function-based index on `CASE WHEN STATUS IN (0, 1) THEN ORDERING_KEY END` and `ORDERING_SEQ`.
+- **MySQL and MariaDB.**
+  - The keyed insert uses `INSERT ... ON DUPLICATE KEY UPDATE` per key in sorted order, then one multi-row insert that reads
+    the reserved range.
+  - The head check uses an indexed virtual column, `head_key`.
+  - **An extra re-check in the leasing `UPDATE`.** InnoDB's locking read returns the latest committed rows, but the
+    `NOT EXISTS` subquery reads the statement's snapshot. Without the re-check, an earlier row committed just before the
+    claim could be missed.
+- **Without a caller transaction.** A keyed enqueue runs in DbRelay's own short transaction on SQL Server and MySQL. It is a
+  single atomic statement on PostgreSQL and Oracle.
+
 ## Owner decisions (2026-11-29)
 
 1. **Dead-letter policy: a dead-lettered message releases its key.** The system keeps moving, and the dead letter stays visible
