@@ -41,6 +41,12 @@ public sealed class OutboxMessage
     /// <summary>The causation ID supplied at enqueue time, if any.</summary>
     public string? CausationId { get; init; }
 
+    /// <summary>
+    /// The ordering key supplied at enqueue time, if any. Messages with the same key are delivered one at a time, in the order
+    /// their transactions committed (see <see cref="EnqueueOptions.OrderingKey"/>).
+    /// </summary>
+    public string? OrderingKey { get; init; }
+
     /// <summary>When the message was inserted (database clock, UTC).</summary>
     public required DateTimeOffset CreatedAt { get; init; }
 

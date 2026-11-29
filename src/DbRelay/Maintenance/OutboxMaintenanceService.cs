@@ -115,6 +115,13 @@ internal sealed class OutboxMaintenanceService : BackgroundService
                 Log.CleanupDeleted(_logger, total, _options.DeliveredRetention);
             }
 
+            // ADR 0007: key rows with nothing left to order are removed after the same retention period, one bounded batch per run.
+            if (_store is IOrderedOutboxStore orderedStore && !stoppingToken.IsCancellationRequested)
+            {
+                await orderedStore.DeleteIdleOrderingKeysAsync(_options.DeliveredRetention, _options.CleanupBatchSize, stoppingToken)
+                    .ConfigureAwait(false);
+            }
+
             if (lastBatchFull)
             {
                 Log.CleanupBehind(_logger, total, CatchUpDelay);

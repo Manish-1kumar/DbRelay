@@ -145,6 +145,15 @@ public sealed class OutboxMessageDetails
 
     /// <summary>The worker that most recently claimed the message. For diagnostics only.</summary>
     public string? LockedBy { get; init; }
+
+    /// <summary>The ordering key supplied at enqueue time, if any.</summary>
+    public string? OrderingKey { get; init; }
+
+    /// <summary>
+    /// The message's position among messages with the same <see cref="OrderingKey"/> (1-based, assigned at enqueue in commit
+    /// order), or <see langword="null"/> when the message has no key. For diagnostics only.
+    /// </summary>
+    public long? OrderingSequence { get; init; }
 }
 
 /// <summary>Outbox counts by status.</summary>

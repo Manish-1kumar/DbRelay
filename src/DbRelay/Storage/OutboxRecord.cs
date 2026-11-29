@@ -30,6 +30,13 @@ public sealed class OutboxRecord
     public string? CausationId { get; init; }
 
     /// <summary>
+    /// The ordering key, if any (at most <see cref="OutboxLimits.MaxOrderingKeyLength"/> characters). Only stores that implement
+    /// <see cref="IOrderedOutboxStore"/> receive records with a key: they assign each record the key's next sequence number
+    /// while holding the key's lock in the insert's transaction, and their claims honour that order.
+    /// </summary>
+    public string? OrderingKey { get; init; }
+
+    /// <summary>
     /// An absolute earliest delivery time. When both this and <see cref="Delay"/> are <see langword="null"/>, the message is due immediately.
     /// The provider stores <c>scheduled_at = available_at = DeliverAt</c>.
     /// </summary>
@@ -72,6 +79,9 @@ public static class OutboxLimits
 
     /// <summary>Maximum correlation and causation ID length.</summary>
     public const int MaxCorrelationIdLength = 128;
+
+    /// <summary>Maximum ordering key length (ADR 0007).</summary>
+    public const int MaxOrderingKeyLength = 256;
 
     /// <summary>Maximum number of headers per message.</summary>
     public const int MaxHeaderCount = 64;

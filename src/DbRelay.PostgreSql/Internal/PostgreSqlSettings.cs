@@ -20,7 +20,7 @@ internal sealed class PostgreSqlSettings
     [
         "id", "message_type", "destination", "payload", "content_type", "headers", "correlation_id", "causation_id", "status",
         "attempt_count", "created_at", "scheduled_at", "available_at", "locked_by", "last_attempt_at", "delivered_at",
-        "dead_lettered_at", "last_error",
+        "dead_lettered_at", "last_error", "ordering_key", "ordering_seq",
     ];
 
     private PostgreSqlSettings(string schema, string tableName, TimeSpan commandTimeout)
@@ -31,10 +31,14 @@ internal sealed class PostgreSqlSettings
         ClaimIndexName = IndexName(tableName, "claim");
         CleanupIndexName = IndexName(tableName, "cleanup");
         DeadIndexName = IndexName(tableName, "dead");
+        OrderingIndexName = IndexName(tableName, "ordering");
         StatusConstraintName = BoundedName("ck_", tableName, "_status");
+        KeysTableName = BoundedName(string.Empty, tableName, "_keys");
+        KeysIdleIndexName = BoundedName("ix_", tableName, "_keys_idle");
 
         var table = Quote(schema) + "." + Quote(tableName);
         Table = table;
+        var keys = Quote(schema) + "." + Quote(KeysTableName);
         var columns = string.Join(", ", DetailColumns);
         var claimedColumns = string.Join(", ", DetailColumns.Select(c => "m." + c));
 
@@ -44,7 +48,10 @@ internal sealed class PostgreSqlSettings
             .Replace("{{ck_status}}", StatusConstraintName, StringComparison.Ordinal)
             .Replace("{{ix_claim}}", ClaimIndexName, StringComparison.Ordinal)
             .Replace("{{ix_cleanup}}", CleanupIndexName, StringComparison.Ordinal)
-            .Replace("{{ix_dead}}", DeadIndexName, StringComparison.Ordinal);
+            .Replace("{{ix_dead}}", DeadIndexName, StringComparison.Ordinal)
+            .Replace("{{ix_ordering}}", OrderingIndexName, StringComparison.Ordinal)
+            .Replace("{{keys}}", KeysTableName, StringComparison.Ordinal)
+            .Replace("{{ix_keys_idle}}", KeysIdleIndexName, StringComparison.Ordinal);
 
         // $9 (deliver_at) and $10 (delay) are both typed parameters; now() is the transaction start time, so both columns get
         // the same value.
@@ -66,21 +73,57 @@ internal sealed class PostgreSqlSettings
                 AS u(id, message_type, destination, payload, content_type, headers, correlation_id, causation_id, deliver_at, delay)
             """;
 
+        // ADR 0007: rows with an ordering key, in one statement (so it is atomic even without a caller transaction).
+        // "locked" upserts each key's row in a fixed (sorted) order: the row lock lasts until the inserting transaction ends, so
+        // concurrent transactions for one key queue up, and ON CONFLICT DO UPDATE reads the latest committed last_seq after the
+        // wait. Each row then gets last_seq - n + its position among the call's rows for that key, so the sequence follows list
+        // order within a call and commit order across calls. Rows without a key get NULL key and sequence.
+        InsertKeyedSql =
+            $"""
+            WITH input AS (
+                SELECT * FROM unnest($1::uuid[], $2::text[], $3::text[], $4::bytea[], $5::text[], $6::jsonb[], $7::text[], $8::text[],
+                    $9::timestamptz[], $10::interval[], $11::text[]) WITH ORDINALITY
+                    AS u(id, message_type, destination, payload, content_type, headers, correlation_id, causation_id, deliver_at, delay,
+                        ordering_key, ord)
+            ), counts AS (
+                SELECT ordering_key, count(*) AS n FROM input WHERE ordering_key IS NOT NULL GROUP BY ordering_key
+            ), locked AS (
+                INSERT INTO {keys} AS k (ordering_key, last_seq, updated_at)
+                SELECT ordering_key, n, now() FROM counts ORDER BY ordering_key
+                ON CONFLICT (ordering_key) DO UPDATE SET last_seq = k.last_seq + EXCLUDED.last_seq, updated_at = now()
+                RETURNING k.ordering_key, k.last_seq
+            )
+            INSERT INTO {table} (id, message_type, destination, payload, content_type, headers, correlation_id, causation_id,
+                status, attempt_count, scheduled_at, available_at, ordering_key, ordering_seq)
+            SELECT i.id, i.message_type, i.destination, i.payload, i.content_type, i.headers, i.correlation_id, i.causation_id, 0, 0,
+                COALESCE(i.deliver_at, now() + COALESCE(i.delay, interval '0')), COALESCE(i.deliver_at, now() + COALESCE(i.delay, interval '0')),
+                i.ordering_key, l.last_seq - c.n + row_number() OVER (PARTITION BY i.ordering_key ORDER BY i.ord)
+            FROM input AS i
+            LEFT JOIN counts AS c ON c.ordering_key = i.ordering_key
+            LEFT JOIN locked AS l ON l.ordering_key = i.ordering_key
+            ORDER BY i.ord
+            """;
+
         // One autocommitted statement. The locking CTE is MATERIALIZED so it is evaluated exactly once: a LIMIT ... FOR UPDATE
         // SKIP LOCKED subquery that the planner re-scans (for example under IN (...)) can return more than LIMIT rows.
         // RETURNING order is unspecified, so the final SELECT orders by the pre-claim available_at.
         // CR-18 payload budget: a row is claimed only if the payloads before it in the batch total less than $5, so the first row
         // is always claimed. Rows locked by "next" but cut by the budget are not updated; their locks end with the statement.
         // octet_length on bytea reads the stored length without detoasting. Measured: about +0.3 ms per claim of 100 rows.
+        // ADR 0007 head check: a keyed row is claimable only if no row of its key with a lower sequence is Pending or Processing
+        // (an anti-join on the ordering index). Only a key's first such row qualifies, so a batch never holds two rows of a key.
         ClaimSql =
             $"""
             WITH next AS MATERIALIZED (
-                SELECT id, available_at, octet_length(payload) AS size
-                FROM {table}
-                WHERE status IN (0, 1) AND available_at <= now()
-                ORDER BY available_at
+                SELECT c.id, c.available_at, octet_length(c.payload) AS size
+                FROM {table} AS c
+                WHERE c.status IN (0, 1) AND c.available_at <= now()
+                    AND (c.ordering_key IS NULL OR NOT EXISTS (
+                        SELECT 1 FROM {table} AS e
+                        WHERE e.ordering_key = c.ordering_key AND e.ordering_seq < c.ordering_seq AND e.status IN (0, 1)))
+                ORDER BY c.available_at
                 LIMIT $1
-                FOR UPDATE SKIP LOCKED
+                FOR UPDATE OF c SKIP LOCKED
             ), picked AS MATERIALIZED (
                 SELECT id, available_at
                 FROM (
@@ -145,6 +188,24 @@ internal sealed class PostgreSqlSettings
             WHERE m.id = picked.id
             """;
 
+        // ADR 0007 key cleanup. SKIP LOCKED passes over keys an enqueuing transaction holds. A key enqueued between this
+        // statement's snapshot and its row lock has a fresh updated_at, which the re-check of the locked row sees, so it is
+        // kept as long as the idle period is longer than an enqueue (it is the delivered-message retention period).
+        DeleteIdleKeysSql =
+            $"""
+            WITH picked AS MATERIALIZED (
+                SELECT k.ordering_key FROM {keys} AS k
+                WHERE k.updated_at < now() - $1
+                    AND NOT EXISTS (SELECT 1 FROM {table} AS m WHERE m.ordering_key = k.ordering_key AND m.status IN (0, 1))
+                ORDER BY k.updated_at
+                LIMIT $2
+                FOR UPDATE OF k SKIP LOCKED
+            )
+            DELETE FROM {keys} AS d
+            USING picked
+            WHERE d.ordering_key = picked.ordering_key
+            """;
+
         GetSql = $"SELECT {columns} FROM {table} WHERE id = $1";
 
         // Admin paging (CR-21) sorts only the narrow keys, then fetches the page's full rows by primary key, as the SQL Server
@@ -196,11 +257,21 @@ internal sealed class PostgreSqlSettings
 
     public string StatusConstraintName { get; }
 
+    public string OrderingIndexName { get; }
+
+    public string KeysTableName { get; }
+
+    public string KeysIdleIndexName { get; }
+
     public string CreateScript { get; }
 
     public string InsertSql { get; }
 
     public string InsertManySql { get; }
+
+    public string InsertKeyedSql { get; }
+
+    public string DeleteIdleKeysSql { get; }
 
     public string ClaimSql { get; }
 
