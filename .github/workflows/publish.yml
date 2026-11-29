@@ -70,7 +70,7 @@ jobs:
     permissions:
       id-token: write # GitHub OIDC token for nuget.org Trusted Publishing
     steps:
-      - uses: actions/download-artifact@v7
+      - uses: actions/download-artifact@v8
         with:
           name: nuget-packages
           path: artifacts
