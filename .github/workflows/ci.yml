@@ -103,8 +103,20 @@ jobs:
       - name: Build
         run: dotnet build DbRelay.slnx -c Release --no-restore
 
-      - name: Test (unit, conformance, providers, integration; all target frameworks)
+      # Oracle Free is limited to 2 CPUs. Four target frameworks hitting it at once made some statements exceed the 30-second
+      # command timeout (ORA-01013), so the Oracle suite runs in the next step, one target framework at a time. Here its
+      # tests are skipped (DBRELAY_TEST_ORACLE is empty), and the next step runs every one of them.
+      - name: Test (unit, conformance, providers, integration; all target frameworks; Oracle in the next step)
+        env:
+          DBRELAY_TEST_ORACLE: ""
         run: dotnet test --solution DbRelay.slnx -c Release --no-build --results-directory TestResults
+
+      - name: Test Oracle (one target framework at a time)
+        run: |
+          set -e
+          for framework in net8.0 net9.0 net10.0 net11.0; do
+            dotnet test --project tests/DbRelay.Oracle.Tests -c Release --no-build -f "$framework" --results-directory TestResults
+          done
 
       - name: Dependency vulnerability report (direct + transitive)
         run: |
