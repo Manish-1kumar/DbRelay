@@ -48,7 +48,10 @@ connection each time; DbRelay opens and disposes it.
 - **Creating the schema:** `EnsureCreatedAsync()` and `GetCreateScript()` use the script embedded in the provider:
   [`src/DbRelay.Oracle/Scripts/001_create_outbox.sql`](../src/DbRelay.Oracle/Scripts/001_create_outbox.sql).
   - The script is one PL/SQL block ending with `/`, so you can run it in SQL*Plus or SQLcl.
-  - It is idempotent and non-destructive: every object is created separately, and "already exists" errors are ignored.
+  - It is idempotent and additive: every object is created separately, and "already exists" errors are ignored. It never drops
+    or rewrites anything.
+  - On a version 1 schema (DbRelay 0.1 to 0.3) it adds the version 2 objects (ADR 0007): the `ORDERING_KEY` and `ORDERING_SEQ`
+    columns (added only if they are missing), the ordering index, and the key table `<table>_KEYS`. Existing rows are kept.
   - Several instances may run it at once.
   - Oracle commits DDL implicitly, so DbRelay always runs it on its own connection, never yours.
 
@@ -62,6 +65,8 @@ Oracle does not store, so each index stays as small as a partial index would be.
 | `IX_<table>_CLAIM` | `CASE WHEN STATUS IN (0, 1) THEN AVAILABLE_AT END`, then the same form on `STATUS` | Claims, statistics |
 | `IX_<table>_CLEANUP` | `CASE WHEN STATUS = 2 THEN DELIVERED_AT END` | Retention cleanup, statistics |
 | `IX_<table>_DEAD` | `CASE WHEN STATUS = 3 THEN DEAD_LETTERED_AT END` | Dead-letter requeue, statistics |
+| `IX_<table>_ORDERING` | `CASE WHEN STATUS IN (0, 1) THEN ORDERING_KEY END`, then the same form on `ORDERING_SEQ` | The per-key head check in claims, idle-key cleanup |
+| `IX_<table>_KEYS_IDLE` on `<table>_KEYS` | `UPDATED_AT` | Idle-key cleanup |
 
 - **DbRelay's statements are hinted to these indexes,** so their plans do not depend on optimizer statistics.
   - CI showed a full scan plus sort for the claim on a 20,000-row table before the hints.
@@ -91,6 +96,9 @@ Oracle does not store, so each index stays as small as a partial index would be.
 - **The health check fails if an outbox index is missing or unusable.** Oracle ignores a hint whose index is missing, so
   DbRelay would otherwise keep working with full table scans. Run `EnsureCreatedAsync` to recreate a missing index, or
   `ALTER INDEX ... REBUILD` an unusable one.
+- **Ordering keys under `SERIALIZABLE`.** An enqueue with an `OrderingKey` updates the key's row. In a `SERIALIZABLE`
+  transaction, a key row another session committed after your transaction began makes the enqueue fail with ORA-08177 or
+  ORA-00001. Retry the transaction, as for any serialization failure. The default, `READ COMMITTED`, is not affected.
 - **Times** are `TIMESTAMP(6)` in UTC, read from the database clock (`SYS_EXTRACT_UTC(SYSTIMESTAMP)`).
 - **Text is Unicode whatever the database character set:** text columns are `NVARCHAR2` and `NCLOB`, so message types,
   headers and errors survive even on a database created with a single-byte character set such as `WE8MSWIN1252`.

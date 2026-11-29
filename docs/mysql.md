@@ -67,6 +67,10 @@ rows of other statuses, and DbRelay's statements filter and order on them.
 | `claim_at`, `ix_<table>_claim` (with `status`) | `available_at` while pending or processing | Claims, statistics |
 | `cleanup_at`, `ix_<table>_cleanup` | `delivered_at` once delivered | Retention cleanup, statistics |
 | `dead_at`, `ix_<table>_dead` | `dead_lettered_at` once dead-lettered | Dead-letter requeue, statistics |
+| `head_key`, `ix_<table>_ordering` (with `ordering_seq`) | `ordering_key` while pending or processing | The per-key head check in claims, idle-key cleanup (schema version 2, ADR 0007) |
+
+Schema version 2 also adds the key table `<table>_keys` (one row per ordering key, with its last sequence number) and its
+index `ix_<table>_keys_idle`.
 
 The provider test `Claim_cleanup_dead_letter_and_statistics_plans_use_the_generated_column_indexes` checks the plans with
 `EXPLAIN` on 20,000 rows.
@@ -77,8 +81,20 @@ The provider test `Claim_cleanup_dead_letter_and_statistics_plans_use_the_genera
   MySqlConnector's `GuidFormat` option. In SQL, `HEX(id)` shows the message ID without dashes.
 - **`transaction: null` while the connection has a transaction is rejected,** as on SQL Server. MySqlConnector requires the
   active transaction on every command. The error says to pass it.
-- **`EnqueueManyAsync` is always one multi-row `INSERT`,** so it is all-or-nothing on its own, and DbRelay never begins a
-  transaction on your connection.
+- **`EnqueueManyAsync` is always one multi-row `INSERT`,** so it is all-or-nothing on its own.
+- **DbRelay begins a transaction on your connection in one case only:** an enqueue with an `OrderingKey` and
+  `transaction: null`.
+  - The key lock and the insert must commit together, so DbRelay runs them in its own short `READ COMMITTED` transaction and
+    commits it.
+  - If a transaction is already open on the connection, begun in SQL or with autocommit off, the enqueue is rejected instead.
+  - Without a key, DbRelay never begins a transaction on your connection.
+- **Ordering keys are compared with `utf8mb4_bin`,** which ignores trailing spaces. `order-1` and `order-1 ` are the same key.
+  That makes ordering stricter, never wrong.
+- **Running `GetCreateScript()` yourself.** The version 2 upgrade steps use user variables, so a migration tool that runs the
+  script through MySqlConnector or Connector/NET needs `AllowUserVariables=true` in its connection string.
+  `EnsureCreatedAsync` does not need it.
+- **The upgrade needs the `DYNAMIC` or `COMPRESSED` row format** (the default since MySQL 5.7 and MariaDB 10.2). The ordering
+  index is 1,032 bytes, so a table converted to `COMPACT` fails the upgrade with error 1071.
 - **Large calls must fit in `max_allowed_packet`.** One enqueue call is one packet, and the server closes a connection that
   sends a bigger one.
   - The default limit is 64 MiB on MySQL 8 and 16 MiB on MariaDB.
@@ -99,8 +115,8 @@ The provider test `Claim_cleanup_dead_letter_and_statistics_plans_use_the_genera
     detects this and uses your server's default isolation instead. Row-based and mixed logging, the defaults, are unaffected.
 - **Claims** use `SELECT ... FOR UPDATE SKIP LOCKED`, forced onto the claim index so they never sort and lock every due row.
   Concurrent dispatchers never wait for each other or claim the same message.
-- **The health check verifies the table's shape:** that it answers, and has its three indexes and every column the provider
-  uses. `EnsureCreatedAsync` runs the same check, because `CREATE TABLE IF NOT EXISTS` accepts an existing table of any shape.
+- **The health check verifies the table's shape:** that it answers, has its four indexes and every column the provider uses,
+  and that the key table and its index exist. `EnsureCreatedAsync` runs the same check, because `CREATE TABLE IF NOT EXISTS` accepts an existing table of any shape.
 - **Server query logs can contain values.** MySqlConnector sends parameter values in the statement text. If the server's
   general log or slow query log is on, payloads and headers can appear there. DbRelay itself never logs them.
 - **Times** are `DATETIME(6)` in UTC, from the database clock (`UTC_TIMESTAMP(6)`).

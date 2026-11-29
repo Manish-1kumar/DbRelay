@@ -175,11 +175,13 @@ public sealed class SoakDatabase(Provider provider, string schema)
         if (Provider == Provider.MySql)
         {
             await connection.ExecuteAsync($"GRANT SELECT, INSERT, UPDATE, DELETE ON {T("outbox_messages")} TO '{MySqlWorkerUser}'@'%'");
+            await connection.ExecuteAsync($"GRANT SELECT, INSERT, UPDATE, DELETE ON {T("outbox_messages_keys")} TO '{MySqlWorkerUser}'@'%'"); // ADR 0007 key table
             await connection.ExecuteAsync($"GRANT INSERT ON {T("sink")} TO '{MySqlWorkerUser}'@'%'");
             return;
         }
 
         await connection.ExecuteAsync($"GRANT SELECT, INSERT, UPDATE, DELETE ON {T("outbox_messages")} TO \"{OracleWorkerUser}\"");
+        await connection.ExecuteAsync($"GRANT SELECT, INSERT, UPDATE, DELETE ON {T("outbox_messages_keys")} TO \"{OracleWorkerUser}\""); // ADR 0007 key table
         await connection.ExecuteAsync($"GRANT INSERT ON {T("sink")} TO \"{OracleWorkerUser}\"");
     }
 
