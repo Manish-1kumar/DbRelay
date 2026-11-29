@@ -68,9 +68,13 @@ await outbox.EnqueueManyAsync(transaction, [created, paid, shipped], new Enqueue
   - Two transactions that enqueue keys `A` then `B`, and `B` then `A`, can deadlock. The database then picks one as the
     victim, and it gets the normal deadlock error.
   - Enqueue keys in a consistent order, for example sorted, when one transaction uses several.
-- **Throughput.** A key delivers one message at a time, so it can never go faster than your handler's latency. A key with
-  a large backlog, for example because its receiver is down, also makes every claim a little slower until the backlog
-  drains.
+- **Throughput.**
+  - A key delivers one message at a time, so it can never go faster than your handler's latency.
+  - A key with a large backlog, for example because its receiver is down, makes every claim slower until its first message
+    is delivered or dead-lettered.
+  - Measured with 10,000 messages behind one stuck key, a claim of 100 took about 430 ms on PostgreSQL and 240 ms on SQL
+    Server, against about 17 ms without keys ([benchmarks](benchmarks.md#4-per-key-ordering-claim-cost-with-a-stuck-key-adr-0007-2026-11-29)).
+  - Keep retry limits such that a permanently failing message dead-letters, which releases its key.
 - **The provider must support keys.** All built-in providers do. A custom storage provider that does not implement
   `IOrderedOutboxStore` throws `NotSupportedException` when a key is used, so a key is never ignored silently.
 - **Key cleanup.** Each key has a small row in the `{table}_keys` table. The maintenance service deletes keys that have

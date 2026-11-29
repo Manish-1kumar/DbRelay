@@ -102,6 +102,9 @@ with one anti-join probe per row. A key with thousands of waiting messages, for 
 every claim a little. The soak test will measure this with a 10,000-message backlog on one key. The result goes into
 `docs/benchmarks.md` before release.
 
+**Measured (2026-11-29):** with 10,000 messages behind one stuck key, a claim of 100 took 432 ms on PostgreSQL and 242 ms on
+SQL Server, against 16.5 and 17.2 ms without keys. See `docs/benchmarks.md`, section 4.
+
 ## Decision
 
 ### Public API (additive)
