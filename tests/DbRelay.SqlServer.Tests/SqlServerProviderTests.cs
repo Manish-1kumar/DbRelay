@@ -12,7 +12,7 @@ using Microsoft.Extensions.DependencyInjection;
 namespace DbRelay.SqlServer.Tests;
 
 /// <summary>SQL Server-specific behaviour that the provider-neutral conformance suite does not cover.</summary>
-public sealed class SqlServerProviderTests(SqlServerFixture fixture) : IAsyncLifetime
+public sealed partial class SqlServerProviderTests(SqlServerFixture fixture) : IAsyncLifetime
 {
     private static readonly XNamespace Showplan = "http://schemas.microsoft.com/sqlserver/2004/07/showplan";
 
@@ -87,8 +87,57 @@ public sealed class SqlServerProviderTests(SqlServerFixture fixture) : IAsyncLif
         Assert.Contains("WHERE [status] IN (0, 1)", script, StringComparison.Ordinal);
         Assert.DoesNotContain("{{", script, StringComparison.Ordinal);
         Assert.DoesNotContain("DROP ", script, StringComparison.OrdinalIgnoreCase);
-        Assert.DoesNotContain("ALTER ", script, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("TRUNCATE ", script, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("DELETE ", script, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain("[dbrelay]", script, StringComparison.Ordinal);
+
+        // Version 2 is additive (ADR 0007): the only ALTER statements add the two nullable columns, each guarded so it runs once.
+        // Statements are inspected without the comment lines, which explain the design and may name other statements.
+        var code = string.Join('\n', script.Split('\n').Where(line => !line.TrimStart().StartsWith("--", StringComparison.Ordinal)));
+        var alters = System.Text.RegularExpressions.Regex.Matches(code, @"\bALTER\b[^;]*;", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+        Assert.Equal(2, alters.Count);
+        Assert.All(alters, a => Assert.Matches(@"^ALTER TABLE \[Sales_Outbox\]\.\[Messages_1\] ADD \[ordering_(key\] nvarchar\(256\)|seq\] bigint) NULL;$", a.Value));
+        Assert.Contains("IF COL_LENGTH(N'[Sales_Outbox].[Messages_1]', N'ordering_key') IS NULL", script, StringComparison.Ordinal);
+        Assert.Contains("IF COL_LENGTH(N'[Sales_Outbox].[Messages_1]', N'ordering_seq') IS NULL", script, StringComparison.Ordinal);
+        Assert.Contains("WHERE [status] IN (0, 1) AND [ordering_key] IS NOT NULL;", script, StringComparison.Ordinal);
+        Assert.Contains("CREATE TABLE [Sales_Outbox].[Messages_1_keys]", script, StringComparison.Ordinal);
+        Assert.Contains("PRIMARY KEY CLUSTERED ([ordering_key]) WITH (IGNORE_DUP_KEY = ON)", script, StringComparison.Ordinal);
+
+        // The only data change moves the recorded version forward, never back.
+        var updates = System.Text.RegularExpressions.Regex.Matches(code, @"\bUPDATE\b[^;]*;", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+        var update = Assert.Single(updates);
+        Assert.Contains("SET [version] = 2", update.Value, StringComparison.Ordinal);
+        Assert.EndsWith("AND [version] < 2;", update.Value, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Derived_identifiers_stay_within_SQL_Server_limits_for_the_longest_names()
+    {
+        // ADR 0007: {table}_keys and the new index and constraint names derive from a table name of up to 63 characters.
+        var longest = new string('t', 63);
+        var schema = new string('s', 63);
+        var services = new ServiceCollection();
+        services.AddDbRelay(r =>
+        {
+            r.UseSqlServer("Server=.", o =>
+            {
+                o.Schema = schema;
+                o.TableName = longest;
+            });
+            r.DisableDispatcher();
+        });
+        using var provider = services.BuildServiceProvider();
+        var script = provider.GetRequiredService<IOutboxSchemaManager>().GetCreateScript();
+
+        var bracketed = System.Text.RegularExpressions.Regex.Matches(script, @"\[([A-Za-z0-9_]+)\]").Select(m => m.Groups[1].Value).Distinct().ToList();
+        Assert.Contains(longest + "_keys", bracketed);
+        Assert.Contains("ix_" + longest + "_ordering", bracketed);
+        Assert.Contains("df_" + longest + "_keys_updated_at", bracketed);
+        Assert.All(bracketed, name => Assert.True(name.Length <= 128, $"'{name}' is {name.Length} characters; SQL Server allows 128."));
+
+        // N'...' literals name the same objects (OBJECT_ID, sys.indexes lookups) and must also fit sysname.
+        var literals = System.Text.RegularExpressions.Regex.Matches(script, @"N'\[?([A-Za-z0-9_]+)\]?'").Select(m => m.Groups[1].Value);
+        Assert.All(literals, name => Assert.True(name.Length <= 128, $"'{name}' is {name.Length} characters; SQL Server allows 128."));
     }
 
     [Fact]
@@ -145,18 +194,36 @@ public sealed class SqlServerProviderTests(SqlServerFixture fixture) : IAsyncLif
                 "SELECT name FROM sys.indexes WHERE object_id = OBJECT_ID(QUOTENAME(@schema) + N'.' + QUOTENAME(@table)) AND name IS NOT NULL ORDER BY name;",
                 new { schema, table })).ToList();
             Assert.Equal(
-                [$"ix_{table}_claim", $"ix_{table}_dead_lettered", $"ix_{table}_delivered", $"pk_{table}", $"ux_{table}_id"],
+                [$"ix_{table}_claim", $"ix_{table}_dead_lettered", $"ix_{table}_delivered", $"ix_{table}_ordering", $"pk_{table}", $"ux_{table}_id"],
                 indexes);
+
+            var keyIndexes = (await connection.QueryAsync<(string Name, bool IgnoreDupKey)>(
+                "SELECT name, ignore_dup_key FROM sys.indexes WHERE object_id = OBJECT_ID(QUOTENAME(@schema) + N'.' + QUOTENAME(@keys)) AND name IS NOT NULL ORDER BY name;",
+                new { schema, keys = table + "_keys" })).ToList();
+            Assert.Equal([($"ix_{table}_keys_idle", false), ($"pk_{table}_keys", true)], keyIndexes);
+
+            var columns = (await connection.QueryAsync<(string Name, string Type, short MaxLength, bool Nullable)>(
+                """
+                SELECT c.name, t.name, c.max_length, c.is_nullable FROM sys.columns AS c JOIN sys.types AS t ON t.user_type_id = c.user_type_id
+                WHERE c.object_id = OBJECT_ID(QUOTENAME(@schema) + N'.' + QUOTENAME(@table)) AND c.name LIKE N'ordering[_]%' ORDER BY c.name;
+                """,
+                new { schema, table })).ToList();
+            Assert.Equal([("ordering_key", "nvarchar", (short)512, true), ("ordering_seq", "bigint", (short)8, true)], columns);
         }
 
         var versions = (await connection.QueryAsync<(string Component, int Version)>(
             $"SELECT [component], [version] FROM [{schema}].[schema_version] ORDER BY [component];")).ToList();
-        Assert.Equal([("outbox:outbox_a", 1), ("outbox:outbox_b", 1)], versions);
+        Assert.Equal([("outbox:outbox_a", 2), ("outbox:outbox_b", 2)], versions);
 
         var filter = await connection.ExecuteScalarAsync<string>(
             "SELECT filter_definition FROM sys.indexes WHERE object_id = OBJECT_ID(QUOTENAME(@schema) + N'.[outbox_a]') AND name = N'ix_outbox_a_claim';",
             new { schema });
         Assert.Equal("([status] IN ((0), (1)))", filter);
+
+        var orderingFilter = await connection.ExecuteScalarAsync<string>(
+            "SELECT filter_definition FROM sys.indexes WHERE object_id = OBJECT_ID(QUOTENAME(@schema) + N'.[outbox_a]') AND name = N'ix_outbox_a_ordering';",
+            new { schema });
+        Assert.Equal("(([status] IN ((0), (1))) AND [ordering_key] IS NOT NULL)", orderingFilter);
     }
 
     // ---- Insert ------------------------------------------------------------------------------------------------------
@@ -238,24 +305,27 @@ public sealed class SqlServerProviderTests(SqlServerFixture fixture) : IAsyncLif
     }
 
     [Theory]
-    [InlineData(false, 1)]
-    [InlineData(false, 250)]
-    [InlineData(true, 1)]
-    public async Task Null_transaction_while_a_transaction_is_in_progress_is_rejected_with_guidance(bool rcsi, int messages)
+    [InlineData(false, 1, false)]
+    [InlineData(false, 250, false)]
+    [InlineData(true, 1, false)]
+    [InlineData(false, 1, true)]
+    [InlineData(true, 3, true)]
+    public async Task Null_transaction_while_a_transaction_is_in_progress_is_rejected_with_guidance(bool rcsi, int messages, bool keyed)
     {
         // CR-11 / T-05: documented provider-specific behaviour. SqlClient rejects a command without the connection's pending local
-        // transaction (and, above 200 rows, a second BeginTransaction). DbRelay explains the fix, and the caller's transaction is
-        // left untouched and still usable.
+        // transaction (and, above 200 rows or for keyed rows, a second BeginTransaction). DbRelay explains the fix, and the caller's
+        // transaction is left untouched and still usable.
         RequireDatabase(rcsi);
         var (services, _) = await CreateAsync(rcsi);
         var outbox = services.GetRequiredService<IOutbox>();
         await using var connection = new SqlConnection(fixture.GetConnectionString(rcsi));
         await connection.OpenAsync(Ct);
         await using var transaction = (SqlTransaction)await connection.BeginTransactionAsync(Ct);
+        var options = keyed ? new EnqueueOptions { OrderingKey = "order-1" } : null;
 
         var ex = await Assert.ThrowsAsync<InvalidOperationException>(() => messages == 1
-            ? outbox.EnqueueAsync(connection, null, new TestMessage("x"), cancellationToken: Ct)
-            : outbox.EnqueueManyAsync(connection, null, Enumerable.Range(0, messages).Select(i => new TestMessage($"x{i}")), cancellationToken: Ct));
+            ? outbox.EnqueueAsync(connection, null, new TestMessage("x"), options, Ct)
+            : outbox.EnqueueManyAsync(connection, null, Enumerable.Range(0, messages).Select(i => new TestMessage($"x{i}")), options, Ct));
         Assert.Contains("Pass that transaction", ex.Message, StringComparison.Ordinal);
         Assert.IsType<InvalidOperationException>(ex.InnerException);
 
@@ -353,15 +423,45 @@ public sealed class SqlServerProviderTests(SqlServerFixture fixture) : IAsyncLif
             """,
             commandTimeout: 120);
 
-        var report = new StringBuilder();
-        var claim = await CaptureActualPlanAsync(connection, "claim", sql.Claim, report, cmd =>
+        void AddClaim(SqlCommand cmd)
         {
             cmd.Parameters.Add(new SqlParameter("@batch_size", System.Data.SqlDbType.Int) { Value = 100 });
             cmd.Parameters.Add(new SqlParameter("@lock_token", System.Data.SqlDbType.UniqueIdentifier) { Value = Guid.NewGuid() });
             cmd.Parameters.Add(new SqlParameter("@worker_id", System.Data.SqlDbType.NVarChar, 256) { Value = "plan" });
             cmd.Parameters.Add(new SqlParameter("@lease_ms", System.Data.SqlDbType.BigInt) { Value = 60000L });
             cmd.Parameters.Add(new SqlParameter("@max_payload_bytes", System.Data.SqlDbType.BigInt) { Value = (long)OutboxLimits.BatchPayloadBudgetBytes });
-        });
+        }
+
+        // ADR 0007: with no keyed row Pending or Processing, phase 1 is the single-index statement that shipped before ordering keys.
+        var report = new StringBuilder();
+        var claimWithoutKeys = await CaptureActualPlanAsync(connection, "claim-without-keys", sql.Claim, report, AddClaim);
+
+        // ADR 0007: 250 keys with 4 due messages each, and one stuck key whose first message is leased while 2,000 more wait. The
+        // waiting rows are the oldest due rows, so every claim walks past them first. Then 250 idle keys for the key cleanup.
+        await connection.ExecuteAsync(
+            $"""
+            WITH n AS (SELECT TOP (1000) ROW_NUMBER() OVER (ORDER BY (SELECT NULL)) AS i FROM sys.all_objects a CROSS JOIN sys.all_objects b)
+            INSERT INTO {table} ([id], [message_type], [payload], [content_type], [status], [attempt_count], [created_at], [scheduled_at], [available_at], [ordering_key], [ordering_seq])
+            SELECT NEWID(), N'plan.test', 0x7B7D, N'application/json', 0, 0, SYSUTCDATETIME(), SYSUTCDATETIME(), DATEADD(second, -CAST(i AS int), SYSUTCDATETIME()),
+                   N'order-' + CAST(i % 250 AS nvarchar(10)), (i - 1) / 250 + 1
+            FROM n;
+            INSERT INTO {table} ([id], [message_type], [payload], [content_type], [status], [attempt_count], [created_at], [scheduled_at], [available_at], [ordering_key], [ordering_seq])
+            VALUES (NEWID(), N'plan.test', 0x7B7D, N'application/json', 1, 1, SYSUTCDATETIME(), SYSUTCDATETIME(), DATEADD(hour, 1, SYSUTCDATETIME()), N'stuck', 1);
+            WITH n AS (SELECT TOP (2000) ROW_NUMBER() OVER (ORDER BY (SELECT NULL)) AS i FROM sys.all_objects a CROSS JOIN sys.all_objects b)
+            INSERT INTO {table} ([id], [message_type], [payload], [content_type], [status], [attempt_count], [created_at], [scheduled_at], [available_at], [ordering_key], [ordering_seq])
+            SELECT NEWID(), N'plan.test', 0x7B7D, N'application/json', 0, 0, SYSUTCDATETIME(), SYSUTCDATETIME(), DATEADD(second, -CAST(i AS int), DATEADD(day, -2, SYSUTCDATETIME())), N'stuck', i + 1
+            FROM n;
+            WITH n AS (SELECT TOP (250) ROW_NUMBER() OVER (ORDER BY (SELECT NULL)) AS i FROM sys.all_objects a)
+            INSERT INTO {sql.KeysTable} ([ordering_key], [last_seq], [updated_at])
+            SELECT N'order-' + CAST(i - 1 AS nvarchar(10)), 4, DATEADD(day, -1, SYSUTCDATETIME()) FROM n
+            UNION ALL SELECT N'stuck', 2001, DATEADD(day, -1, SYSUTCDATETIME())
+            UNION ALL SELECT N'idle-' + CAST(i AS nvarchar(10)), 7, DATEADD(day, -1, SYSUTCDATETIME()) FROM n;
+            UPDATE STATISTICS {table} WITH FULLSCAN;
+            UPDATE STATISTICS {sql.KeysTable} WITH FULLSCAN;
+            """,
+            commandTimeout: 120);
+
+        var claim = await CaptureActualPlanAsync(connection, "claim", sql.Claim, report, AddClaim);
 
         var cleanup = await CaptureActualPlanAsync(connection, "delete-delivered", sql.DeleteDelivered, report, cmd =>
         {
@@ -385,6 +485,51 @@ public sealed class SqlServerProviderTests(SqlServerFixture fixture) : IAsyncLif
             cmd.Parameters.Add(new SqlParameter("@take", System.Data.SqlDbType.Int) { Value = 100 });
         });
 
+        // ADR 0007: keyed inserts (an existing key, a new key, and the largest single-key statement) and the idle-key cleanup.
+        List<OutboxRecord> Keyed(int count, string key) =>
+            Enumerable.Range(0, count).Select(i => new OutboxRecord
+            {
+                Id = Guid.NewGuid(),
+                MessageType = "plan.test",
+                Payload = Encoding.UTF8.GetBytes($"{{\"text\":\"k{i}\"}}"),
+                ContentType = "application/json",
+                OrderingKey = key,
+            }).ToList();
+
+        void AddKeyed(SqlCommand cmd, List<OutboxRecord> rows, SqlServerOutboxSql.KeyedLayout layout)
+        {
+            SqlServerOutboxStore.AddInsertParameters(cmd.Parameters, rows, 0, rows.Count);
+            for (var g = 0; g < layout.Keys.Count; g++)
+            {
+                cmd.Parameters.Add(new SqlParameter($"@k{g}", System.Data.SqlDbType.NVarChar, 256) { Value = layout.Keys[g] });
+            }
+        }
+
+        var existingKey = Keyed(1, "order-7");
+        var existingLayout = SqlServerOutboxSql.KeyedLayout.Create(existingKey, 0, 1)!;
+        var keyedInsert = await CaptureActualPlanAsync(connection, "insert-keyed-existing-key", sql.GetKeyedInsert(existingLayout), report, cmd => AddKeyed(cmd, existingKey, existingLayout));
+
+        var newKey = Keyed(1, "brand-new-key");
+        var newLayout = SqlServerOutboxSql.KeyedLayout.Create(newKey, 0, 1)!;
+        var keyedInsertNew = await CaptureActualPlanAsync(connection, "insert-keyed-new-key", sql.GetKeyedInsert(newLayout), report, cmd => AddKeyed(cmd, newKey, newLayout));
+
+        var largest = Keyed(SqlServerOutboxSql.MaxKeyedInsertRowsPerStatement, "order-8");
+        var largestLayout = SqlServerOutboxSql.KeyedLayout.Create(largest, 0, largest.Count)!;
+        var keyedInsertLargest = await CaptureActualPlanAsync(connection, "insert-keyed-190", sql.GetKeyedInsert(largestLayout), report, cmd => AddKeyed(cmd, largest, largestLayout));
+
+        var idleKeys = await CaptureActualPlanAsync(connection, "delete-idle-keys", sql.DeleteIdleKeys, report, cmd =>
+        {
+            cmd.Parameters.Add(new SqlParameter("@max_count", System.Data.SqlDbType.Int) { Value = 1000 });
+            cmd.Parameters.Add(new SqlParameter("@older_than_ms", System.Data.SqlDbType.BigInt) { Value = -3_600_000L });
+        });
+        // The 250 keys without messages are gone; keys with Pending or Processing messages, and keys just used, are kept.
+        Assert.Equal(0, await connection.ExecuteScalarAsync<int>($"SELECT COUNT(*) FROM {sql.KeysTable} WHERE [ordering_key] LIKE N'idle-%';"));
+        Assert.Equal(252, await connection.ExecuteScalarAsync<int>($"SELECT COUNT(*) FROM {sql.KeysTable};")); // order-0 to order-249, stuck, brand-new-key
+        Assert.Equal(
+            [("brand-new-key", 1L), ("order-7", 5L), ("order-8", 4L + SqlServerOutboxSql.MaxKeyedInsertRowsPerStatement)],
+            (await connection.QueryAsync<(string Key, long LastSeq)>(
+                $"SELECT [ordering_key], [last_seq] FROM {sql.KeysTable} WHERE [ordering_key] IN (N'brand-new-key', N'order-7', N'order-8') ORDER BY [ordering_key];")).ToList());
+
         TestContext.Current.TestOutputHelper?.WriteLine(report.ToString());
         var directory = Path.Combine(AppContext.BaseDirectory, "plans");
         Directory.CreateDirectory(directory);
@@ -392,6 +537,52 @@ public sealed class SqlServerProviderTests(SqlServerFixture fixture) : IAsyncLif
 
         AssertUsesIndex(claim, "Index Seek", "ix_outbox_messages_claim");
         Assert.DoesNotContain(claim, op => op.Index == "pk_outbox_messages" && op.PhysicalOp.Contains("Scan", StringComparison.Ordinal));
+        // ADR 0007: the head check seeks the ordering index (phase 1 and the phase 2 re-check), never scans, and phase 1 needs no
+        // sort (the claim-index order is the claim order) and no key lookup (which would hold its S locks for the statement).
+        Assert.True(claim.Count(op => op.PhysicalOp == "Index Seek" && op.Index == "ix_outbox_messages_ordering") >= 2, "the head check in both phases seeks ix_outbox_messages_ordering");
+        // The form check (IF EXISTS on the ordering index) is the only scan, and it stops at the first row it finds.
+        static bool IsFormCheck(PlanOperator op) => op.Statement.StartsWith("IF EXISTS", StringComparison.Ordinal);
+        foreach (var formCheck in claim.Concat(claimWithoutKeys).Where(op => IsFormCheck(op) && op.Index == "ix_outbox_messages_ordering"))
+        {
+            Assert.True(long.Parse(formCheck.ActualRowsRead ?? "0", System.Globalization.CultureInfo.InvariantCulture) <= 1, $"the form check read {formCheck.ActualRowsRead} rows");
+        }
+
+        Assert.DoesNotContain(claim, op => !IsFormCheck(op) && op.PhysicalOp.Contains("Scan", StringComparison.Ordinal) && op.Index is not null && op.Index.StartsWith("ix_", StringComparison.Ordinal));
+        Assert.DoesNotContain(claim, op => op.PhysicalOp == "Sort" || op.LogicalOp == "Key Lookup" || op.Lookup);
+        // Phase 1 (keyed form: candidates c, key and sequence r, U lock l) walked past the 2,000 waiting rows of the stuck key with
+        // one ordering-index probe each, and claimed 100.
+        var keyedPhase1 = claim.Where(op => op.Statement.StartsWith("INSERT INTO @_claimed", StringComparison.Ordinal)).ToList();
+        Assert.Equal(2, keyedPhase1.Count(op => op.PhysicalOp == "Index Seek" && op.Index == "ix_outbox_messages_claim")); // c and l
+        Assert.Contains(keyedPhase1, op => op.PhysicalOp == "Clustered Index Seek" && op.Index == "pk_outbox_messages" && !op.Lookup); // r
+        var claimProbe = keyedPhase1.Single(op => op.PhysicalOp == "Index Seek" && op.Index == "ix_outbox_messages_ordering");
+        Assert.True(long.Parse(claimProbe.ActualExecutions!, System.Globalization.CultureInfo.InvariantCulture) >= 2000, $"head check probes: {claimProbe.ActualExecutions}");
+        Assert.Equal("100", keyedPhase1.First(op => op.PhysicalOp == "Top").ActualRows);
+
+        // Without keyed rows, phase 1 is the shipped single-index statement: one claim-index seek and nothing else.
+        var plainPhase1 = claimWithoutKeys.Where(op => op.Statement.StartsWith("INSERT INTO @_claimed", StringComparison.Ordinal)).ToList();
+        Assert.Equal(["ix_outbox_messages_claim"], plainPhase1.Where(op => op.Index is not null && !op.Index.StartsWith("PK__", StringComparison.Ordinal)).Select(op => op.Index!));
+        Assert.Equal("100", plainPhase1.First(op => op.PhysicalOp == "Top").ActualRows);
+        Assert.DoesNotContain(claimWithoutKeys, op => op.PhysicalOp == "Sort" || op.Lookup || (!IsFormCheck(op) && op.PhysicalOp.Contains("Scan", StringComparison.Ordinal) && op.Index is not null && !op.Index.StartsWith("PK__", StringComparison.Ordinal)));
+
+        foreach (var plan in new[] { keyedInsert, keyedInsertNew, keyedInsertLargest })
+        {
+            Assert.Contains(plan, op => op.PhysicalOp == "Clustered Index Insert" && op.Touches("pk_outbox_messages"));
+            Assert.DoesNotContain(plan, op => op.PhysicalOp == "Sort"); // the enqueue path needs no memory grant
+            Assert.DoesNotContain(plan, op => op.PhysicalOp.Contains("Scan", StringComparison.Ordinal) && op.Index is not null);
+        }
+
+        Assert.Contains(keyedInsert, op => op.PhysicalOp == "Clustered Index Update" && op.Touches("pk_outbox_messages_keys"));
+        Assert.Contains(keyedInsertNew, op => op.PhysicalOp == "Clustered Index Insert" && op.Touches("pk_outbox_messages_keys"));
+
+        AssertUsesIndex(idleKeys, "Index Seek", "ix_outbox_messages_keys_idle");
+        AssertUsesIndex(idleKeys, "Index Seek", "ix_outbox_messages_ordering");
+        Assert.Contains(idleKeys, op => op.PhysicalOp == "Clustered Index Seek" && op.Index == "pk_outbox_messages_keys");
+        Assert.Contains(idleKeys, op => op.PhysicalOp == "Clustered Index Delete" && op.Touches("pk_outbox_messages_keys"));
+        Assert.DoesNotContain(idleKeys, op => op.PhysicalOp.Contains("Scan", StringComparison.Ordinal) && op.Index is not null);
+        // The deleted rows are read by key, one seek per picked key, never through a range that is then merged or hashed.
+        Assert.DoesNotContain(idleKeys, op => op.PhysicalOp is "Merge Join" or "Hash Match");
+        var keySeek = idleKeys.Single(op => op.PhysicalOp == "Clustered Index Seek" && op.Index == "pk_outbox_messages_keys");
+        Assert.Equal("250", keySeek.ActualExecutions);
         AssertUsesIndex(cleanup, "Index Seek", "ix_outbox_messages_delivered");
         Assert.Contains(requeue, op => op.Index == "ix_outbox_messages_dead_lettered");
         Assert.Contains(statistics, op => op.Index == "ix_outbox_messages_claim");
@@ -403,7 +594,13 @@ public sealed class SqlServerProviderTests(SqlServerFixture fixture) : IAsyncLif
         Assert.DoesNotContain(insert, op => op.PhysicalOp == "Sort"); // the enqueue path needs no memory grant
     }
 
-    private sealed record PlanOperator(int Depth, string PhysicalOp, string LogicalOp, string? Index, string? EstimatedRows, string? ActualRows, string? ActualRowsRead);
+    private sealed record PlanOperator(
+        int Depth, string PhysicalOp, string LogicalOp, string? Index, string? EstimatedRows, string? ActualRows, string? ActualRowsRead,
+        string? ActualExecutions = null, bool Lookup = false, string Statement = "")
+    {
+        /// <summary>True when the operator touches <paramref name="index"/> (a write operator lists every index it maintains).</summary>
+        public bool Touches(string index) => Index is not null && Index.Split(',').Contains(index, StringComparer.Ordinal);
+    }
 
     private static void AssertUsesIndex(IReadOnlyList<PlanOperator> plan, string physicalOp, string index) =>
         Assert.Contains(plan, op => op.PhysicalOp == physicalOp && op.Index == index);
@@ -464,13 +661,13 @@ public sealed class SqlServerProviderTests(SqlServerFixture fixture) : IAsyncLif
                     report.AppendLine(System.Globalization.CultureInfo.InvariantCulture,
                         $"   memory grant KB: requested={grant.Attribute("RequestedMemory")?.Value} granted={grant.Attribute("GrantedMemory")?.Value} used={grant.Attribute("MaxUsedMemory")?.Value} wait_ms={grant.Attribute("GrantWaitTime")?.Value}");
                 }
-                Walk(root, 0);
+                Walk(root, 0, Shorten(statement.Attribute("StatementText")?.Value) ?? string.Empty);
             }
         }
 
         return operators;
 
-        void Walk(XElement relOp, int depth)
+        void Walk(XElement relOp, int depth, string statementText)
         {
             var objects = relOp.Elements().SelectMany(e => e.Elements(Showplan + "Object"))
                 .Select(o => o.Attribute("Index")?.Value?.Trim('[', ']')).Where(i => i is not null).Distinct().ToList();
@@ -479,6 +676,10 @@ public sealed class SqlServerProviderTests(SqlServerFixture fixture) : IAsyncLif
             var rowsRead = runtime.Count == 0 || runtime.All(r => r.Attribute("ActualRowsRead") is null)
                 ? null
                 : runtime.Sum(r => long.Parse(r.Attribute("ActualRowsRead")?.Value ?? "0", System.Globalization.CultureInfo.InvariantCulture)).ToString(System.Globalization.CultureInfo.InvariantCulture);
+            var executions = runtime.Count == 0
+                ? null
+                : runtime.Sum(r => long.Parse(r.Attribute("ActualExecutions")?.Value ?? "0", System.Globalization.CultureInfo.InvariantCulture)).ToString(System.Globalization.CultureInfo.InvariantCulture);
+            var lookup = relOp.Element(Showplan + "IndexScan")?.Attribute("Lookup")?.Value is "1" or "true";
             var op = new PlanOperator(
                 depth,
                 relOp.Attribute("PhysicalOp")?.Value ?? "?",
@@ -486,13 +687,16 @@ public sealed class SqlServerProviderTests(SqlServerFixture fixture) : IAsyncLif
                 objects.Count == 0 ? null : string.Join(",", objects),
                 relOp.Attribute("EstimateRows")?.Value,
                 actualRows,
-                rowsRead);
+                rowsRead,
+                executions,
+                lookup,
+                statementText);
             operators.Add(op);
             report.AppendLine(System.Globalization.CultureInfo.InvariantCulture,
-                $"{new string(' ', depth * 2)}{op.PhysicalOp} [{op.LogicalOp}]{(op.Index is null ? string.Empty : " on " + op.Index)} est={op.EstimatedRows} actual={op.ActualRows ?? "-"}{(op.ActualRowsRead is null ? string.Empty : " read=" + op.ActualRowsRead)}");
+                $"{new string(' ', depth * 2)}{op.PhysicalOp} [{op.LogicalOp}]{(op.Lookup ? " (lookup)" : string.Empty)}{(op.Index is null ? string.Empty : " on " + op.Index)} est={op.EstimatedRows} actual={op.ActualRows ?? "-"}{(op.ActualRowsRead is null ? string.Empty : " read=" + op.ActualRowsRead)}{(op.ActualExecutions is null ? string.Empty : " execs=" + op.ActualExecutions)}");
             foreach (var child in relOp.Descendants(Showplan + "RelOp").Where(c => c.Ancestors(Showplan + "RelOp").First() == relOp))
             {
-                Walk(child, depth + 1);
+                Walk(child, depth + 1, statementText);
             }
         }
 
