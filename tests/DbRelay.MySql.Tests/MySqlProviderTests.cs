@@ -237,7 +237,11 @@ public sealed class MySqlProviderTests(MySqlFixture fixture)
         Assert.Contains("FORCE INDEX (`ix_outbox_claim`)", sql.ClaimCandidates, StringComparison.Ordinal);
         Assert.Contains("NOT EXISTS (SELECT 1 FROM `billing`.`outbox` AS e FORCE INDEX (`ix_outbox_ordering`)", sql.ClaimCandidates, StringComparison.Ordinal);
         Assert.EndsWith("FOR UPDATE SKIP LOCKED", sql.SelectIdleKeys, StringComparison.Ordinal);
-        Assert.Equal("DELETE FROM `billing`.`outbox_keys` WHERE ordering_key IN (@k0, @k1)", sql.GetDeleteKeys(2));
+        // Review KO-01: the delete re-checks that each locked key is still idle.
+        Assert.Equal(
+            "DELETE FROM `billing`.`outbox_keys` WHERE ordering_key IN (@k0, @k1) " +
+            "AND NOT EXISTS (SELECT 1 FROM `billing`.`outbox` AS m FORCE INDEX (`ix_outbox_ordering`) WHERE m.head_key = `billing`.`outbox_keys`.ordering_key)",
+            sql.GetDeleteKeys(2));
     }
 
     // ---- Schema creation ----------------------------------------------------------------------------------------------

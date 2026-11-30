@@ -414,8 +414,11 @@ internal sealed partial class MySqlOutboxSql
         _deleteKeys.GetOrAdd(
             bucket,
             static (size, sql) =>
-                $"DELETE k FROM {sql.Keys} AS k WHERE k.ordering_key IN ({string.Join(", ", Enumerable.Range(0, size).Select(i => "@k" + i.ToString(CultureInfo.InvariantCulture)))}) " +
-                $"AND NOT EXISTS (SELECT 1 FROM {sql.Table} AS m FORCE INDEX ({Quote(sql.OrderingIndexName)}) WHERE m.head_key = k.ordering_key)",
+                // Single-table DELETE, with the outer table named in full: the multi-table form (DELETE k FROM ... AS k) fails
+                // with "No database selected" on a connection without a default database, and MariaDB has no alias in the
+                // single-table form.
+                $"DELETE FROM {sql.Keys} WHERE ordering_key IN ({string.Join(", ", Enumerable.Range(0, size).Select(i => "@k" + i.ToString(CultureInfo.InvariantCulture)))}) " +
+                $"AND NOT EXISTS (SELECT 1 FROM {sql.Table} AS m FORCE INDEX ({Quote(sql.OrderingIndexName)}) WHERE m.head_key = {sql.Keys}.ordering_key)",
             this);
 
     /// <summary><c>(UNHEX(@i0), UNHEX(@t0)), ...</c>: each batch row is guarded by its own token in SQL as well (MY-06).</summary>
