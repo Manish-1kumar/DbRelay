@@ -7,6 +7,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\src\DbRelay.MySql\DbRelay.MySql.csproj" />
+    <ProjectReference Include="..\..\src\DbRelay.MariaDb\DbRelay.MariaDb.csproj" />
     <ProjectReference Include="..\DbRelay.Storage.Conformance\DbRelay.Storage.Conformance.csproj" />
   </ItemGroup>
 

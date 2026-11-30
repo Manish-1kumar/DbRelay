@@ -5,7 +5,8 @@ have, using Dapper or plain ADO.NET. A background dispatcher delivers it to one 
 guarantee is written down and mapped to a test that runs against real PostgreSQL and SQL Server.
 
 > Status: **0.3.0, released on NuGet.** Providers: `DbRelay.PostgreSql`, `DbRelay.SqlServer`, `DbRelay.Oracle` and
-> `DbRelay.MySql` (MySQL and MariaDB), each with `DbRelay` and `DbRelay.Abstractions`. The API may change before 1.0.
+> `DbRelay.MySql` (MySQL and MariaDB), each with `DbRelay` and `DbRelay.Abstractions`. From 0.4.0, MariaDB users can also install
+> `DbRelay.MariaDb`, which adds `UseMariaDb` on top of `DbRelay.MySql`. The API may change before 1.0.
 
 ## The problem: dual writes
 
@@ -172,6 +173,7 @@ The same API again, with the provider's own connection and transaction types:
 |---|---|---|---|
 | Oracle 19c+ | `dotnet add package DbRelay.Oracle --version 0.3.0` | `relay.UseOracle(connectionString)` | [docs/oracle.md](docs/oracle.md) |
 | MySQL 8.0+, MariaDB 10.11+ | `dotnet add package DbRelay.MySql --version 0.3.0` | `relay.UseMySql(connectionString)` | [docs/mysql.md](docs/mysql.md) |
+| MariaDB 10.11+ (from 0.4.0) | `dotnet add package DbRelay.MariaDb` | `relay.UseMariaDb(connectionString)` | [docs/mysql.md](docs/mysql.md#mariadb) |
 
 Read the provider guide first: on Oracle a schema is a user, on MySQL a schema is a database, and DbRelay never creates either.
 

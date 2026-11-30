@@ -25,6 +25,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   - Schema version 2 adds two nullable columns, an ordering index and a `{table}_keys` table.
   - The maintenance service removes idle keys after `DeliveredRetention`.
   - See [docs/ordering.md](docs/ordering.md).
+- **`DbRelay.MariaDb` package.** `relay.UseMariaDb(...)` registers the `DbRelay.MySql` provider under MariaDB's own name. It
+  depends on `DbRelay.MySql` and adds no other code, so the behaviour and the schema are the same. `DbRelay.MySql` still
+  supports MariaDB as before. See [docs/mysql.md](docs/mysql.md#mariadb).
+
+### Changed
+
+- **Package tags.** Each provider package is tagged only with its own database. Before, every package was also tagged
+  `postgresql` and `sqlserver`.
 
 ### Other
 

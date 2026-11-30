@@ -42,6 +42,24 @@ await transaction.CommitAsync(ct);
 `UseMySql(Func<IServiceProvider, MySqlConnection>, ...)` is also available. The factory must return a **new, unopened**
 connection each time; DbRelay opens and disposes it.
 
+### MariaDB
+
+`DbRelay.MySql` works with MariaDB as it is. From 0.4.0 you can install `DbRelay.MariaDb` instead, if you prefer the package and
+the registration to name your database:
+
+```shell
+dotnet add package DbRelay.MariaDb
+```
+
+```csharp
+relay.UseMariaDb(connectionString, mariadb => mariadb.Schema = "app"); // the same options as UseMySql
+```
+
+- `UseMariaDb` does exactly what `UseMySql` does. `DbRelay.MariaDb` depends on `DbRelay.MySql`, so the provider, its SQL, its schema
+  and everything else in this guide are the same.
+- You still enqueue on a `MySqlConnection` and `MySqlTransaction` from MySqlConnector, the driver for both databases.
+- Switching between the two packages needs no schema change.
+
 ## Schema
 
 - **The schema is a database.** In MySQL, a schema is a database, and **DbRelay never creates databases.**

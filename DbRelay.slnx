@@ -6,6 +6,7 @@
     <Project Path="src/DbRelay.SqlServer/DbRelay.SqlServer.csproj" />
     <Project Path="src/DbRelay.Oracle/DbRelay.Oracle.csproj" />
     <Project Path="src/DbRelay.MySql/DbRelay.MySql.csproj" />
+    <Project Path="src/DbRelay.MariaDb/DbRelay.MariaDb.csproj" />
   </Folder>
   <Folder Name="/tests/">
     <Project Path="tests/DbRelay.Storage.Conformance/DbRelay.Storage.Conformance.csproj" />
