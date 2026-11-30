@@ -987,7 +987,10 @@ public sealed class DispatcherTests
         await Task.Delay(1500, Ct);
         gate.SetResult();
         await WaitUntilAsync(() => store.HasOperation(second, "released"));
-        await WaitUntilAsync(() => store.Get(second).Status == OutboxMessageStatus.Delivered);
+        // "first" outlives its 1 s DeliveryTimeout, so it is abandoned and retried; wait for that retry too. Stopping as soon as
+        // "second" was delivered raced with it and left "first" Pending (CI run 46412636708, net11.0).
+        await WaitUntilAsync(() => store.Get(first).Status == OutboxMessageStatus.Delivered
+            && store.Get(second).Status == OutboxMessageStatus.Delivered);
         await host.StopAsync(Ct);
 
         Assert.Equal(OutboxMessageStatus.Delivered, store.Get(first).Status);
