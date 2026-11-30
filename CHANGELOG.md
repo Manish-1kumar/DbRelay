@@ -13,6 +13,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   - `EnsureCreatedAsync()` upgrades a version 1 schema in place. It only adds objects and keeps every row.
   - If you apply `GetCreateScript()` with a migration tool, apply the new script before you deploy.
   - Upgrade every dispatcher before you enqueue messages with an ordering key.
+  - **On a large or busy table, prepare the schema yourself before you deploy:** add the two columns, then build the index
+    online. The upgrade inside `EnsureCreatedAsync` can exceed its command timeout.
   - See [docs/ordering.md](docs/ordering.md#upgrading-from-03-or-earlier).
 
 ### Added
@@ -23,7 +25,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   - `OutboxMessage.OrderingKey`, and `OutboxMessageDetails.OrderingKey` and `OrderingSequence`.
   - A new storage capability, `IOrderedOutboxStore`. A provider without it refuses a key with `NotSupportedException`.
   - Schema version 2 adds two nullable columns, an ordering index and a `{table}_keys` table.
-  - The maintenance service removes idle keys after `DeliveredRetention`.
+  - The maintenance service removes idle keys after `DeliveredRetention`, in batches with catch-up. New events: 1103 (idle
+    keys deleted) and 1104 (key cleanup behind).
   - See [docs/ordering.md](docs/ordering.md).
 - **`DbRelay.MariaDb` package.** `relay.UseMariaDb(...)` registers the `DbRelay.MySql` provider under MariaDB's own name. It
   depends on `DbRelay.MySql` and adds no other code, so the behaviour and the schema are the same. `DbRelay.MySql` still
@@ -33,6 +36,24 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 - **Package tags.** Each provider package is tagged only with its own database. Before, every package was also tagged
   `postgresql` and `sqlserver`.
+- **Package validation** now compares every package with 0.3.0. Before, the baseline was 0.2.0, and the Oracle and MySQL
+  packages had none.
+
+### Fixed
+
+- **PostgreSQL: `EnsureCreatedAsync` on an up-to-date schema no longer takes table locks.** Its `CREATE INDEX IF NOT EXISTS`
+  statements took their lock before checking, so every startup waited for open transactions that had written to the outbox,
+  and new writers queued behind it. This affected earlier versions too. Every index and column statement now runs inside a
+  catalog check.
+- **MySQL: an enqueue without a transaction** no longer reports a failure when it is cancelled while its own `COMMIT` is in
+  flight. Before, a caller could then retry and enqueue the same messages again with new IDs.
+
+Found by the pre-release review of the ordering work, before any release:
+- Idle-key cleanup on PostgreSQL and MySQL could delete a key whose message committed while the cleanup ran. Later
+  messages of that key would then have been delivered first. Each cleanup now checks again, with a fresh snapshot, after
+  locking the keys.
+- On SQL Server at `SNAPSHOT` isolation, a keyed enqueue could spin until its command timeout. It now fails after a few
+  tries with error 51001.
 
 ### Other
 

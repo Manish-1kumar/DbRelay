@@ -117,9 +117,13 @@ internal sealed class MySqlConnectionSource
         await ExecuteAsync(connection, $"SET TRANSACTION {characteristics}; START TRANSACTION", CancellationToken.None).ConfigureAwait(false);
     }
 
-    /// <summary>Commits the transaction <see cref="BeginOnCallerConnectionAsync"/> began.</summary>
-    public Task CommitAsync(MySqlConnection connection, CancellationToken cancellationToken) =>
-        ExecuteAsync(connection, "COMMIT", cancellationToken);
+    /// <summary>
+    /// Commits the transaction <see cref="BeginOnCallerConnectionAsync"/> began. Not cancellable (review KO-11): a cancellation
+    /// while <c>COMMIT</c> is in flight could report a failure for rows that did commit, and the caller's retry would then enqueue
+    /// them again with new IDs.
+    /// </summary>
+    public Task CommitAsync(MySqlConnection connection) =>
+        ExecuteAsync(connection, "COMMIT", CancellationToken.None);
 
     /// <summary>Rolls back the transaction <see cref="BeginOnCallerConnectionAsync"/> began, if the connection still works.</summary>
     public Task RollbackAsync(MySqlConnection connection) => TryRollbackAsync(connection);

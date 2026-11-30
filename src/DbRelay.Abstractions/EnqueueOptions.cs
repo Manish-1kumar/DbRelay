@@ -45,7 +45,7 @@ public sealed class EnqueueOptions
     /// A message with a key is not delivered until every earlier message with the same key has been delivered or
     /// dead-lettered. While one is waiting for a retry, the later messages of that key wait too. Delivery is still
     /// at-least-once: an earlier message can be delivered again after a failure, but a later message is never delivered for the
-    /// first time before an earlier one has been delivered.
+    /// first time before an earlier one has been delivered or dead-lettered. A requeued dead letter is delivered out of order.
     /// </para>
     /// <para>
     /// Enqueuing with a key locks that key until your transaction commits or rolls back, so concurrent transactions for the same

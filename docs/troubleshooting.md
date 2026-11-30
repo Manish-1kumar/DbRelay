@@ -20,7 +20,10 @@ Start with three questions: **what does the health check say**, **what does `IOu
 | 1011 | Error | Unexpected error while processing a message |
 | 1012 | Warning | Releasing a message failed; it becomes claimable when its lease expires |
 | 1100 | Information | Cleanup deleted delivered messages |
-| 1101 | Warning | A maintenance task failed |
+| 1101 | Warning | A maintenance task failed (`cleanup`, `ordering key cleanup` or `statistics`) |
+| 1102 | Warning | Cleanup is behind: it deleted its per-run maximum of delivered messages and runs again sooner |
+| 1103 | Information | Cleanup deleted idle ordering keys (ADR 0007) |
+| 1104 | Warning | Ordering key cleanup is behind: it deleted its per-run maximum of idle keys and runs again sooner |
 
 ## Inspecting messages
 
@@ -135,6 +138,10 @@ int count = await admin.RequeueDeadLetteredAsync("orders.created", maxCount: 100
   full `MaxAttempts` budget again.
 - Pass `null` as the message type to requeue all types. `maxCount` is 1 to 10,000 per call; loop for more.
 - The message keeps its ID, so receivers that already processed it can recognise it.
+- **A message with an ordering key** keeps its sequence number.
+  - It is delivered after the messages of its key that were delivered while it was dead-lettered, so out of order.
+  - Until it is delivered or dead-lettered again, the key's later Pending messages wait for it.
+  - See [ordering.md](ordering.md#the-guarantee).
 
 Requeue through `IOutboxAdmin`, not with a hand-written `UPDATE`. The admin API only touches rows that are still
 dead-lettered (`status = 3`), resets the attempt and lease fields consistently, and, for bulk requeue, skips rows locked by

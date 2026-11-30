@@ -115,6 +115,29 @@ public sealed class PostgreSqlProviderTests(PostgreSqlFixture fixture)
     // ---- Schema creation ----------------------------------------------------------------------------------------------
 
     [Fact]
+    public async Task EnsureCreated_on_an_up_to_date_schema_does_not_wait_for_open_writers()
+    {
+        // Review KO-03: CREATE INDEX IF NOT EXISTS and ALTER TABLE ... IF NOT EXISTS take their table lock before checking, so an
+        // unguarded script waited for every open transaction that wrote to the outbox or key table, and new writers queued behind
+        // it. The script's catalog checks avoid both on a schema that is already up to date.
+        RequireDatabase();
+        var schema = PostgreSqlTestHelpers.NewSchemaName();
+        await using var services = Build(relay => relay.UsePostgreSql(fixture.DataSource, pg => pg.Schema = schema));
+        var manager = services.GetRequiredService<IOutboxSchemaManager>();
+        await manager.EnsureCreatedAsync(Ct);
+
+        await using var writer = await fixture.DataSource.OpenConnectionAsync(Ct);
+        await using var transaction = await writer.BeginTransactionAsync(Ct);
+        await services.GetRequiredService<IOutbox>().EnqueueAsync(transaction, new TestMessage("open"), new EnqueueOptions { OrderingKey = "k" }, Ct);
+
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(Ct);
+        timeout.CancelAfter(TimeSpan.FromSeconds(10));
+        await manager.EnsureCreatedAsync(timeout.Token); // would wait for the open transaction without the checks
+
+        await transaction.RollbackAsync(Ct);
+    }
+
+    [Fact]
     public async Task EnsureCreated_is_safe_when_run_concurrently()
     {
         RequireDatabase();

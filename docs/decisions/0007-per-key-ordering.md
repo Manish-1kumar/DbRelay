@@ -257,6 +257,10 @@ The providers differ in SQL and behave identically, as the conformance suite che
     claim could be missed.
 - **Without a caller transaction.** A keyed enqueue runs in DbRelay's own short transaction on SQL Server and MySQL. It is a
   single atomic statement on PostgreSQL and Oracle.
+  - On SQL Server that transaction runs at the session's current isolation level. Setting one would stay on the caller's
+    connection afterwards.
+  - On MySQL it is READ COMMITTED (`SET TRANSACTION` applies to the next transaction only), except with a statement-based
+    binary log (MY-05).
 
 ## Verification (2026-11-30)
 

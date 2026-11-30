@@ -2254,3 +2254,385 @@ MY-06 and MY-12 are small hardening changes worth making at the same time.
 | MY-14 | Info | **Fixed.** At most 1,000 records per insert at the storage interface. Test: `The_storage_interface_rejects_more_than_the_enqueue_limit_in_one_call`. The Oracle provider gets the same limit. |
 | MY-15 | Info | **Documented.** MySqlConnector sends values in the statement text, so a server's general or slow query log can contain payloads (`docs/mysql.md`). DbRelay's own logging never includes them (invariant 9). |
 | MY-16 | Info | **Fixed.** New tests: producers inserting while a claim holds its locks; the session isolation level afterwards; oversized calls; the other database; a wrongly shaped table; a missing index; re-creation after a rename; `UseAffectedRows` on and off; primary-key plans for every by-ID statement. The `DeadlockRetries == 0` assertion stays (never weakened); it passed on every engine in CI. |
+
+## Per-key ordering and DbRelay.MariaDb review (ADR 0007, 0.4.0), 2026-11-30
+
+Independent pre-release review of branch `per-key-ordering` at `a610892` (PR #8, `git diff origin/main...origin/per-key-ordering`,
+82 files). Scope:
+- ADR 0007 and `docs/ordering.md`;
+- the `EnqueueOptions`, `OutboxMessage` and `OutboxMessageDetails` additions;
+- `IOrderedOutboxStore`, `OutboxRecord.OrderingKey`, the validation in `Outbox.BuildRecord` and the maintenance key cleanup;
+- in all four providers: the keyed insert, the head check, the idle-key cleanup and the version 1 to 2 upgrade;
+- `DbRelay.MariaDb`, the package tags and the soak's ordering invariants.
+
+**Evidence limits.**
+- There is no PostgreSQL, SQL Server, Oracle, MySQL, MariaDB or Docker on this machine. No provider, conformance, integration or
+  soak test ran here, and I make no claim that they pass.
+- CI run 46273330952 and the five 5 h 20 min soaks, as cited by the caller, are the only database evidence. I did not re-verify
+  them.
+- The soak runs with cleanup **off** ("so no key is deleted and restarted during the run", `tests/DbRelay.Soak/Coordinator.cs`).
+  It therefore gives no evidence for the idle-key cleanup.
+- Its producers do not read before they enqueue, so it gives no evidence for callers at snapshot-based isolation levels either.
+- "Reasoned" below means the finding comes from the code and documented engine behaviour, not from a reproduction.
+
+### Commands run (by me)
+
+| Command | Result |
+|---|---|
+| `dotnet build DbRelay.slnx -c Release` | Build succeeded, 0 warnings, 0 errors (all projects, net8.0, net9.0, net10.0 and net11.0), 3 min 43 s |
+| `dotnet test --project tests/DbRelay.Tests -c Release -f net10.0 --no-build` | total 108: 108 succeeded, 0 failed, 0 skipped (32.9 s) |
+| `dotnet format DbRelay.slnx --verify-no-changes --no-restore` | exit code 0, no files reported (125 s) |
+
+### What was checked and found sound
+
+- **Invariants 1 and 2.**
+  - Every keyed insert runs on exactly the caller's connection, and on the caller's transaction when one is given.
+  - No caller transaction is ever committed, rolled back or disposed.
+  - With `transaction: null`, PostgreSQL and Oracle use one atomic statement or block. SQL Server and MySQL begin, commit or roll
+    back **their own** transaction on the caller's connection (K9, documented).
+- **MySQL leaves the session's isolation level unchanged.**
+  - `BeginOnCallerConnectionAsync` sends `SET TRANSACTION ISOLATION LEVEL READ COMMITTED; START TRANSACTION`. Without the
+    `SESSION` keyword, the setting applies to the next transaction only.
+  - If a transaction is already in progress, `SET TRANSACTION` fails with 1568 before `START TRANSACTION` runs, so DbRelay can
+    never commit the caller's work implicitly.
+- **Sequence numbers under READ COMMITTED (all four providers).**
+  - The key row stays locked until the inserting transaction ends.
+  - A waiting transaction reads the latest committed counter:
+    - PostgreSQL through `ON CONFLICT DO UPDATE`;
+    - SQL Server through a locking `UPDATE`;
+    - MySQL through `ON DUPLICATE KEY UPDATE`, then a read of its own update;
+    - Oracle through `UPDATE ... RETURNING`, which write consistency restarts.
+  - A holder that rolls back leaves no gap.
+  - Commit order is therefore sequence order, and any snapshot that sees row `n` of a key also sees every earlier row of it.
+- **The head check, per provider.**
+  - **PostgreSQL:** one statement. `LockRows` sits above the anti-join, so rows that are held back are never locked, and a visible
+    later row implies visible earlier rows.
+  - **SQL Server:** phase 2 repeats the check with `READCOMMITTEDLOCK`, so phase 2 alone decides. This is correct with RCSI on
+    and off.
+  - **MySQL:** step 1's subquery reads the statement's snapshot, while `FOR UPDATE` returns the latest rows. The re-check in
+    step 2 closes that gap: it reads a fresh snapshot under READ COMMITTED, or takes shared locks under REPEATABLE READ.
+  - **Oracle:** the re-check in each row's `UPDATE` has its own read-consistency point, after the row was locked.
+  - A retry, a release or an expired lease keeps status 0 or 1, so the key stays held. A dead letter (status 3) releases its key.
+    A scheduled row (status 0) holds its key.
+- **Invariants 3, 4, 5 and 10.**
+  - No transaction spans a handler call.
+  - The guarded transition statements are unchanged.
+  - Every new statement uses the database clock.
+  - Attempts are still counted in the claim.
+- **Invariants 7, 8 and 9.**
+  - No type is activated from a database string.
+  - Keys are always parameters. On SQL Server they are sized `nvarchar(256)`, with an explicit length check.
+  - New identifiers are derived from the `SqlIdentifier`-validated table name and quoted:
+    - PostgreSQL bounds them to 63 characters with the FNV hash;
+    - SQL Server's longest is 82 characters (`df_{table}_keys_updated_at`);
+    - Oracle bounds them to 128;
+    - MySQL's `{table}_keys` has at most 63.
+  - Nothing new is logged.
+- **The idle-key cleanup on SQL Server and Oracle is race-free.**
+  - SQL Server's `d` re-checks with a locking read after U-locking the key row.
+  - Oracle's `FORALL DELETE` re-checks in a new statement, after the cursor has locked the rows.
+  - See KO-01 for PostgreSQL and MySQL.
+- **Enqueues without a key are unchanged** on all four providers: the same statement text, and no access to the key table. Only
+  the claim changed for everyone, as ADR 0002's amendment documents.
+- **Resources and async.**
+  - Every new command, reader and DbRelay-owned transaction is disposed with `await using (... .ConfigureAwait(false))`, and the
+    Oracle parameters are disposed.
+  - There is no sync-over-async.
+  - No API newer than .NET 8 is used (net8.0 builds).
+- **`DbRelay.MariaDb`** only forwards to `UseMySql`. Its XML docs and exceptions match the overloads it forwards to.
+
+### Findings
+
+| Severity | Count | IDs |
+|---|---|---|
+| Critical | 0 | none |
+| High | 1 | KO-01 |
+| Medium | 4 | KO-02, KO-03, KO-04, KO-05 |
+| Low | 6 | KO-06, KO-07, KO-08, KO-09, KO-10, KO-11 |
+| Info | 2 | KO-12, KO-13 |
+
+#### KO-01 (High): the idle-key cleanup on PostgreSQL and MySQL can delete a key whose Pending message just committed; the key restarts at 1 and a later message is delivered first
+
+- **File:**
+  - `src/DbRelay.PostgreSql/Internal/PostgreSqlSettings.cs:194-207` (`DeleteIdleKeysSql`) and `:93` (`updated_at = now()`);
+  - `src/DbRelay.MySql/Internal/MySqlOutboxSql.cs:166-170` (`SelectIdleKeys`) and `:410-415` (`GetDeleteKeys`, no re-check);
+  - `src/DbRelay/Configuration/OptionsValidators.cs:104` (`DeliveredRetention` may be 0);
+  - `src/DbRelay/Maintenance/OutboxMaintenanceService.cs:119-122` (it passes `DeliveredRetention` as the idle period).
+- **Failure scenario:**
+  - Key K is idle: its earlier messages are delivered. Transaction T upserts K (its counter goes from n to n + 1) and inserts
+    message M with sequence n + 1.
+  - **PostgreSQL:**
+    - The cleanup statement takes its snapshot, then T commits, then the cleanup reaches K.
+    - K is no longer locked, so `FOR UPDATE ... SKIP LOCKED` follows the update chain, and EvalPlanQual re-checks the
+      conditions on the new version of K.
+    - The `NOT EXISTS` subplan is re-evaluated with the **original snapshot**, so M is invisible to it.
+    - The only remaining defence is `updated_at < now() - retention`. But `updated_at` is the **start of T's transaction**
+      (`now()`).
+  - **MySQL:** the same happens. Step 1's subquery is a consistent read, step 2 deletes the locked keys without checking again,
+    and `updated_at` is the start of T's upsert statement.
+  - K is therefore deleted while M is Pending whenever `DeliveredRetention` is shorter than that age.
+    - This is always the case with `DeliveredRetention = 0`, which the validator allows.
+    - With the default of 1 day, it needs a caller transaction that is more than a day old when it commits, counted from the
+      transaction's start on PostgreSQL and from the enqueue on MySQL.
+  - The next enqueue for K creates a new key row and gets sequence 1. Its message N has no earlier Pending row, so N is claimed
+    and delivered, while M (sequence n + 1) waits behind N.
+  - N is delivered before M, although M committed first. That silently breaks the ADR 0007 guarantee.
+  - Once the restarted counter reaches n + 1, two Pending rows of the key share one sequence number, and both can be in flight
+    at once.
+  - The ADR says a deleted key restarts safely "because only Pending and Processing rows are compared". That holds only if a key
+    is deleted when it has no such rows, which these two providers do not ensure.
+- **Evidence:**
+  - Reasoned: PostgreSQL's EvalPlanQual evaluates subplans with the query's snapshot; an InnoDB locking read returns the latest
+    version, while the subquery's consistent read uses the statement's read view.
+  - No test covers it. The provider tests check only a key whose enqueuing transaction is still open (the `SKIP LOCKED` path),
+    and the soak runs without cleanup.
+- **Recommendation:**
+  - Re-check after taking the lock, in a new statement:
+    - **PostgreSQL:** a READ COMMITTED transaction of `SELECT ... FOR UPDATE SKIP LOCKED`, then
+      `DELETE ... WHERE ordering_key = ANY($1) AND NOT EXISTS (...)`. The second statement's snapshot includes every transaction
+      that held the key before the cleanup.
+    - **MySQL:** add `NOT EXISTS (... head_key = keys.ordering_key)` to the step 2 `DELETE`.
+  - In addition:
+    - do not let the key idle period go below a safe floor, for example `max(DeliveredRetention, 1 hour)`;
+    - on PostgreSQL, set `updated_at` from `statement_timestamp()` or `clock_timestamp()` instead of the transaction start.
+  - Add deterministic tests with a pause seam between the cleanup's snapshot and its lock, like Oracle's OR-01 `:pause_ms`.
+  - Run one soak with cleanup on and `DeliveredRetention = 0`.
+- **Status:** Fixed. PostgreSQL: two statements in one READ COMMITTED transaction, so the delete re-checks under a fresh snapshot. MySQL: the step-2 DELETE re-checks NOT EXISTS. New conformance test `Ordering_idle_key_cleanup_racing_keyed_enqueues_keeps_every_key_in_order` (all providers). Mutation-checked on PostgreSQL 17.5: the old code failed it in 4 of 5 runs; the fix passed every run. (2026-11-30)
+
+#### KO-02 (Medium): under SNAPSHOT isolation, a SQL Server keyed enqueue spins until the command timeout when the key row was created after the caller's snapshot began
+
+- **File:**
+  - `src/DbRelay.SqlServer/Internal/SqlServerOutboxSql.cs:475-488` (`AppendKeyUpsert`, an unbounded `WHILE`);
+  - `docs/sqlserver.md:145`;
+  - `src/DbRelay.SqlServer/Internal/SqlServerOutboxStore.cs:104` (DbRelay's own transaction, begun with `IsolationLevel.Unspecified`).
+- **Failure scenario:**
+  - A caller transaction runs at `SNAPSHOT` isolation (`ALLOW_SNAPSHOT_ISOLATION ON`). After its snapshot began, another
+    transaction created key K and committed. That can be the key's first use, or its re-creation after the idle-key cleanup.
+  - The `UPDATE` reads the snapshot, finds no row, and sets `@@ROWCOUNT = 0`.
+  - The `INSERT` checks uniqueness against the current data and finds the committed row. `IGNORE_DUP_KEY` discards the insert
+    with message 3604, so `@@ROWCOUNT = 0` again.
+  - The variable stays NULL and the loop repeats. It never sees the row.
+  - The batch spins at full speed on the server, sends one 3604 message per iteration and holds the caller's locks.
+    `CommandTimeout` (30 s by default) finally aborts it with a timeout error. With XACT_ABORT OFF, the caller's transaction stays
+    open.
+  - `docs/sqlserver.md` says SNAPSHOT callers "can fail with error 3960". That is true for an existing key, not for a new one.
+  - Oracle's equivalent loop stops after three attempts and raises an error. SQL Server's has no bound.
+  - The ADR's statement that SQL Server begins "its own short READ COMMITTED transaction" is also inaccurate on a caller's
+    connection. `BeginTransactionAsync()` keeps the session's current isolation level, which may be SNAPSHOT.
+- **Evidence:**
+  - Reasoned: under snapshot isolation, an `UPDATE` selects its rows from the snapshot, while uniqueness is checked against the
+    current data.
+  - `tests/DbRelay.SqlServer.Tests` has no SNAPSHOT test.
+- **Recommendation:**
+  - Bound the loop, for example to three passes, then `THROW` a clear "retry the transaction" error. Alternatively, read the key
+    row with a locking hint, so that SNAPSHOT callers get error 3960 instead of a spin.
+  - Pass `IsolationLevel.ReadCommitted` when DbRelay begins its own transaction.
+  - Add a SNAPSHOT test for the new-key race.
+  - Correct `docs/sqlserver.md` and the ADR's wording.
+- **Status:** Fixed. The upsert loop stops after 5 passes with error 51001 ("retry the transaction"). New SQL Server test at SNAPSHOT isolation (the RCSI-off test database now has ALLOW_SNAPSHOT_ISOLATION ON). docs/sqlserver.md and ADR 0007 say that DbRelay's own transaction keeps the session's isolation level. Verified only in CI (no local SQL Server). (2026-11-30)
+
+#### KO-03 (Medium): on PostgreSQL, every `EnsureCreatedAsync` now takes an ACCESS EXCLUSIVE lock on the outbox table, even when the schema is already at version 2
+
+- **File:** `src/DbRelay.PostgreSql/Scripts/001_create_outbox.sql:63-64`; `src/DbRelay.PostgreSql/Internal/PostgreSqlSchemaManager.cs:26-53`.
+- **Failure scenario:**
+  - `ALTER TABLE ... ADD COLUMN IF NOT EXISTS` takes `AccessExclusiveLock` before it checks whether the column exists. The whole
+    script runs in one transaction, so the lock lasts until the commit.
+  - Version 1 already took a `ShareLock` (for its `CREATE INDEX IF NOT EXISTS`), which blocked writers.
+  - The version 2 lock also conflicts with `AccessShareLock`, so a `pg_dump`, a long report, or an idle-in-transaction session
+    that read the outbox makes it wait.
+  - While it waits, every later enqueue, claim, acknowledgement and admin read queues behind it.
+  - The quick start calls `EnsureCreatedAsync` at startup. An instance that starts during a backup, or next to an
+    idle-in-transaction reader, then blocks all outbox traffic for up to `CommandTimeout` (30 s) and fails to start.
+  - This happens on every restart, long after the upgrade is done.
+  - The other three providers check the catalog first and skip the `ALTER`.
+- **Evidence:** Reasoned: PostgreSQL's `AlterTableGetLockLevel` returns `AccessExclusiveLock` for `AT_AddColumn`, and the lock
+  is taken when the relation is looked up, before the column check.
+- **Recommendation:**
+  - Guard both `ALTER`s with a catalog check, a `DO` block over `pg_attribute` or `information_schema.columns`, as SQL Server,
+    Oracle and MySQL do.
+  - Run `SET LOCAL lock_timeout` in `EnsureCreatedAsync`, so a blocked DDL statement fails fast instead of building a lock queue.
+  - Add a test: `EnsureCreatedAsync` on a version 2 schema completes while another session holds `ACCESS SHARE` on the outbox
+    table.
+- **Status:** Fixed, wider than reported. On PostgreSQL 17.5, `CREATE INDEX IF NOT EXISTS` on an existing index also waits for an open writer (checked with `lock_timeout`), so this already affected the version 1 indexes. Every index and column statement now runs inside a catalog check (`to_regclass`, `pg_attribute`). New test `EnsureCreated_on_an_up_to_date_schema_does_not_wait_for_open_writers`. Mutation-checked: the old script failed it. (2026-11-30)
+
+#### KO-04 (Medium): the in-place version 1 to 2 upgrade of a large or busy table blocks reads as well as writes and times out at the default 30 s; the documented online workaround does not work as written
+
+- **File:**
+  - `src/DbRelay.PostgreSql/Scripts/001_create_outbox.sql:63-69`;
+  - `src/DbRelay.SqlServer/Scripts/001_create_outbox.sql:88-102`, with `SqlServerOutboxSchemaManager.cs:29-50` (every batch in one
+    transaction);
+  - `src/DbRelay.Oracle/Scripts/001_create_outbox.sql:109-118`;
+  - `src/DbRelay.MySql/Scripts/001_create_outbox.sql:102-108`;
+  - `docs/ordering.md:92-96`, and the "Large tables" item in ADR 0007.
+- **Failure scenario:**
+  - **The lock is broader than documented.** PostgreSQL and SQL Server run `ALTER TABLE ADD` and then the index build in the
+    **same transaction**.
+    - The `ALTER` takes ACCESS EXCLUSIVE on PostgreSQL and Sch-M on SQL Server. Both block every read, and both are held for the
+      whole index build.
+    - The docs say only that the build "can block writes".
+  - **The build can time out.** It runs under the provider's `CommandTimeout` (30 s by default).
+    - PostgreSQL, SQL Server and Oracle scan the whole table. MySQL builds an index entry for every row, because rows with a NULL
+      `head_key` are still stored.
+    - With millions of retained rows, that can exceed 30 s. The upgrade is then rolled back (PostgreSQL, SQL Server) or killed
+      (MySQL).
+    - 0.4.0 cannot claim on a version 1 schema, so each startup retries the upgrade and fails again.
+  - **Oracle fails instead of blocking.** While any enqueue on the table is uncommitted, `ALTER TABLE ADD` and `CREATE INDEX`
+    raise ORA-00054. The five retries, about 3 s in total, fail on a continuously busy outbox.
+  - **The documented workaround fails.** The advice is to "create it online first, with the same name and definition"
+    (`CREATE INDEX CONCURRENTLY`, `ONLINE = ON`).
+    - On a version 1 table this fails, because the indexed columns do not exist yet. The columns must be added first.
+    - On PostgreSQL, `EnsureCreatedAsync` still runs its `ALTER` afterwards (KO-03).
+- **Evidence:** Reasoned. The provider upgrade tests use a handful of rows and no concurrent traffic.
+- **Recommendation:**
+  - Document a large-table upgrade procedure for each provider:
+    1. add the columns;
+    2. build the index online;
+    3. run `EnsureCreatedAsync`;
+    4. raise `CommandTimeout` for the upgrade.
+  - On PostgreSQL and SQL Server, commit after the `ALTER`s, so the index build does not run under ACCESS EXCLUSIVE or Sch-M.
+  - Consider failing fast, with a clear message, when an index build is needed on a large table.
+- **Status:** Documented. docs/ordering.md has a per-provider procedure: add the columns with a lock timeout, build the index online, then deploy. The CHANGELOG upgrade notes point to it. The script is not split into separate transactions. (2026-11-30)
+
+#### KO-05 (Medium): the key cleanup removes at most `CleanupBatchSize` keys per run, so the key table grows without bound when every entity has its own key
+
+- **File:** `src/DbRelay/Maintenance/OutboxMaintenanceService.cs:119-122`; `docs/ordering.md:57-60, 80-81`.
+- **Failure scenario:**
+  - `DeleteIdleOrderingKeysAsync` is called once per run with `maxCount = CleanupBatchSize`.
+  - Its result feeds neither the catch-up loop (`MaxCleanupBatchesPerRun`) nor the "behind" signal.
+  - At the defaults (1,000 keys per 5 minutes), the ceiling is 288,000 keys a day.
+  - The guide recommends one key per order, customer or account. An application that creates more than about 3.3 new keys a
+    second, for example 300,000 orders a day, adds `{table}_keys` rows that are never removed.
+  - Nothing in the logs or metrics shows it.
+- **Evidence:** Reasoned from the code.
+- **Recommendation:**
+  - Loop the key cleanup as the delivered cleanup does, up to `MaxCleanupBatchesPerRun` batches.
+  - Include it in the catch-up decision.
+  - Log how many keys were deleted.
+  - Document the capacity.
+- **Status:** Fixed. Key cleanup runs in batches up to the per-run cap, feeds the catch-up result, and logs events 1103 and 1104. (2026-11-30)
+
+#### KO-06 (Low): the guarantee's wording and the requeue documentation do not match the code
+
+- **File:**
+  - `src/DbRelay.Abstractions/EnqueueOptions.cs:44-48`;
+  - `docs/ordering.md:41, 46`;
+  - `docs/troubleshooting.md:122-135`;
+  - `src/DbRelay.Abstractions/Administration.cs:42-55` (`RequeueAsync`, `RequeueDeadLetteredAsync`).
+- **Failure scenario:**
+  - **Dead letters.** The docs say "a later message is never delivered for the first time before an earlier one has been
+    delivered". That is false, by design, when the earlier message was dead-lettered. The sentence before it in the same
+    paragraph correctly says "delivered or dead-lettered".
+  - **Lease overrun.** `docs/ordering.md` leaves out the ADR's one exception, a handler that ignores cancellation and runs past
+    its lease. The receiver can then see `A, B, A`, not only `A, A, B`.
+  - **Requeue.**
+    - ADR 0007 says "the requeue documentation will say so", but neither the requeue XML docs nor the troubleshooting guide
+      mention keys.
+    - The guide says a requeued dead letter "is delivered after messages that came behind it". That is true only for the ones
+      already delivered.
+    - A requeued dead letter becomes its key's head, so it **blocks** the key's later Pending messages, through all of its
+      retries.
+- **Recommendation:**
+  - Say "delivered or dead-lettered" everywhere.
+  - Add the lease-overrun caveat to `docs/ordering.md`.
+  - Document how requeue behaves for keyed messages, in `IOutboxAdmin` and in `docs/troubleshooting.md`.
+- **Status:** Fixed (docs). The EnqueueOptions XML docs, docs/ordering.md, the requeue XML docs and docs/troubleshooting.md now cover dead letters, the lease-overrun case (A, B, A) and requeued keyed messages. (2026-11-30)
+
+#### KO-07 (Low): a key's throughput is bounded by the polling cycle, not by the handler's latency as documented
+
+- **File:** `docs/ordering.md:72`; `src/DbRelay/Dispatching/OutboxDispatcher.cs:141-144`.
+- **Failure scenario:**
+  - The next message of a key becomes claimable only after the previous one is acknowledged.
+  - A dispatcher whose last batch was not full waits `PollingInterval` (1 s by default) before it claims again.
+  - A key's backlog therefore drains at about one message per `PollingInterval` per dispatcher, not at the handler's speed.
+  - The guide's three-message example, `[created, paid, shipped]`, takes about 2 to 3 s at the defaults.
+  - Batched acknowledgements add their flush delay.
+- **Recommendation:** Document the real limit and how it depends on `PollingInterval` and `BatchAcknowledgements`.
+- **Status:** Fixed (docs). docs/ordering.md: a key drains at about one message per PollingInterval for each dispatcher. (2026-11-30)
+
+#### KO-08 (Low): the isolation-level caveats are documented for SQL Server and Oracle, but not for PostgreSQL or MariaDB 11.8
+
+- **File:** `docs/postgres.md`, `docs/mysql.md`, `docs/ordering.md`.
+- **Failure scenario:**
+  - **PostgreSQL:** a caller at REPEATABLE READ or SERIALIZABLE gets error `40001` when another transaction updated or created
+    the key row after the caller's snapshot was taken.
+  - **MariaDB 11.8** (in the CI matrix) defaults to `innodb_snapshot_isolation = ON`, and MySQL and MariaDB default to
+    REPEATABLE READ. A caller that read anything before it enqueued then gets error 1020 when the key row changed after its
+    read view was created.
+  - Both are correct, retryable failures, but neither is documented.
+  - The soak's producers never read before they enqueue, so the soak cannot show either one.
+- **Recommendation:**
+  - Add the "retry the transaction" note that `docs/oracle.md` and `docs/sqlserver.md` already have.
+  - Cover the MariaDB case with a test on MariaDB 11.8.
+- **Status:** Fixed (docs). docs/ordering.md lists PostgreSQL 40001, SQL Server 3960 and 51001, and MariaDB 1020. (2026-11-30)
+
+#### KO-09 (Low): `{table}_keys` can collide with another outbox table's name
+
+- **File:** `PostgreSqlSettings.cs:36`; `SqlServerOutboxSql.cs` (`KeysTable`, `pk_{table}_keys`); `OracleOutboxSql.cs` (`KeysTableName`);
+  `MySqlOutboxSql.cs:103`.
+- **Failure scenario:**
+  - Take two outbox tables in one schema, `foo` and `foo_keys`. The key table of `foo` would be `foo_keys`, which is the other
+    outbox table.
+  - `IF NOT EXISTS` or `OBJECT_ID` then skips creating it. On SQL Server, `pk_foo_keys` is also the name of the `foo_keys`
+    table's own primary key.
+  - The failure is loud: PostgreSQL and Oracle fail to create the idle index, and MySQL fails its shape check. But the error
+    message does not explain the cause.
+- **Recommendation:** Reject a table name that ends in `_keys` at registration. Alternatively, check that the key table has the
+  key table's shape and report the collision.
+- **Status:** Documented in docs/ordering.md ("Table names"). There is no registration check yet: one would reject existing table names that end in `_keys`. Still open as a possible later change. (2026-11-30)
+
+#### KO-10 (Low): package validation still compares against 0.2.0, and the Oracle and MySQL packages against nothing, although 0.3.0 is published
+
+- **File:** `src/Directory.Build.props:11-16`; the comments in `src/DbRelay.MySql/DbRelay.MySql.csproj` and `DbRelay.Oracle.csproj`.
+- **Failure scenario:**
+  - A breaking change in 0.4.0 to an API added in 0.3.0 would pass `dotnet pack` unnoticed. That covers all of `DbRelay.Oracle`
+    and `DbRelay.MySql`, and anything core added in 0.3.0.
+  - The comment saying they are "first published in 0.3.0, so they have no baseline yet" is out of date.
+- **Recommendation:** Set the baseline to 0.3.0 for the five published packages, and exclude only `DbRelay.MariaDb`.
+- **Status:** Fixed. The baseline is 0.3.0 for every package except DbRelay.MariaDb. `dotnet pack` passes validation. (2026-11-30)
+
+#### KO-11 (Low): a MySQL keyed enqueue without a caller transaction can report failure for an enqueue that committed
+
+- **File:** `src/DbRelay.MySql/Internal/MySqlOutboxStore.cs:357-370`.
+- **Failure scenario:**
+  - `COMMIT` runs with the caller's `CancellationToken`.
+  - If cancellation arrives while the `COMMIT` is in flight, MySqlConnector may report it after the server has committed. The
+    catch block's `ROLLBACK` then does nothing, and the caller is told the enqueue failed.
+  - A caller that retries enqueues the message a second time, with new IDs. Receivers cannot recognise that duplicate by
+    `OutboxMessage.Id`.
+- **Recommendation:** Send `COMMIT` with `CancellationToken.None`, as `BEGIN` already is.
+- **Status:** Fixed. COMMIT on the caller's connection uses CancellationToken.None. (2026-11-30)
+
+#### KO-12 (Info): a requeued dead letter of a deleted key can share a sequence number with a new message
+
+- **File:** `src/DbRelay/Storage/IOrderedOutboxStore.cs:18` ("A batch never holds two messages of one key").
+- **Detail:**
+  - A dead letter does not keep its key, so the key can be deleted and its counter restarted.
+  - If that dead letter (sequence s) is requeued later, the restarted counter eventually gives a new message sequence s too.
+  - Both are then heads of the key, so two messages of the key can be in flight at once, or in one batch.
+  - Requeue is already documented as out of order. This only makes the interface's claim inexact.
+- **Recommendation:** Qualify the sentence, or raise the key's counter above a requeued row's sequence when it is requeued.
+- **Status:** Documented in the IOrderedOutboxStore contract and docs/ordering.md. (2026-11-30)
+
+#### KO-13 (Info): an exception in the key cleanup hides the delivered cleanup's result
+
+- **File:** `src/DbRelay/Maintenance/OutboxMaintenanceService.cs:95-139`.
+- **Detail:**
+  - The key cleanup runs inside the same `try` as the delivered cleanup.
+  - If it throws, the run returns `false`. That discards `lastBatchFull` and the `CleanupBehind` log, and only the generic
+    "cleanup" failure is logged.
+  - A successful key cleanup is never logged or counted.
+- **Recommendation:** Give the key cleanup its own `try` and its own log message, and log how many keys it deleted.
+- **Status:** Fixed. Key cleanup has its own try/catch (task "ordering key cleanup") and does not hide the delivered cleanup's result. (2026-11-30)
+
+### Summary for the release decision
+
+- **KO-01 is the only finding that breaks the ordering guarantee itself.**
+  - It needs a short `DeliveredRetention` (0 is a valid value) or, on PostgreSQL, a long caller transaction.
+  - No test or soak covers it.
+  - Fix it before 0.4.0, or at least set a safe minimum for the key idle period.
+- **KO-02, KO-03 and KO-04 are operational risks of the mandatory version 2 upgrade:**
+  - KO-02: the SQL Server SNAPSHOT spin;
+  - KO-03: PostgreSQL's ACCESS EXCLUSIVE lock on every startup;
+  - KO-04: the large-table upgrade path.
+  - Fix or document them in the same release.
+- Otherwise, the keyed insert and the claim's head check are sound on all four providers under READ COMMITTED.

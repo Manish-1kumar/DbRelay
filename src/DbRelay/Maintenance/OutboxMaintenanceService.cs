@@ -94,40 +94,21 @@ internal sealed class OutboxMaintenanceService : BackgroundService
     /// <returns><see langword="true"/> if the run stopped at the per-run cap, meaning more rows are probably eligible.</returns>
     private async Task<bool> RunCleanupAsync(CancellationToken stoppingToken)
     {
+        var deliveredBehind = false;
         try
         {
-            var total = 0;
-            var lastBatchFull = false;
-            for (var i = 0; i < MaxCleanupBatchesPerRun && !stoppingToken.IsCancellationRequested; i++)
-            {
-                var deleted = await _store.DeleteDeliveredAsync(_options.DeliveredRetention, _options.CleanupBatchSize, stoppingToken)
-                    .ConfigureAwait(false);
-                total += deleted;
-                lastBatchFull = deleted >= _options.CleanupBatchSize;
-                if (!lastBatchFull)
-                {
-                    break;
-                }
-            }
-
+            var (total, behind) = await DeleteInBatchesAsync(
+                ct => _store.DeleteDeliveredAsync(_options.DeliveredRetention, _options.CleanupBatchSize, ct), stoppingToken).ConfigureAwait(false);
+            deliveredBehind = behind;
             if (total > 0)
             {
                 Log.CleanupDeleted(_logger, total, _options.DeliveredRetention);
             }
 
-            // ADR 0007: key rows with nothing left to order are removed after the same retention period, one bounded batch per run.
-            if (_store is IOrderedOutboxStore orderedStore && !stoppingToken.IsCancellationRequested)
-            {
-                await orderedStore.DeleteIdleOrderingKeysAsync(_options.DeliveredRetention, _options.CleanupBatchSize, stoppingToken)
-                    .ConfigureAwait(false);
-            }
-
-            if (lastBatchFull)
+            if (behind)
             {
                 Log.CleanupBehind(_logger, total, CatchUpDelay);
             }
-
-            return lastBatchFull;
         }
         catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
         {
@@ -136,8 +117,61 @@ internal sealed class OutboxMaintenanceService : BackgroundService
         catch (Exception exception)
         {
             Log.MaintenanceFailed(_logger, exception, "cleanup");
-            return false;
         }
+
+        // ADR 0007: key rows with nothing left to order are removed after the same retention period. They are deleted in batches,
+        // and catch up like delivered messages, so the key table cannot grow without bound when many new keys are used. A failure
+        // here is logged separately and does not hide the delivered cleanup's result.
+        var keysBehind = false;
+        if (_store is IOrderedOutboxStore orderedStore && !stoppingToken.IsCancellationRequested)
+        {
+            try
+            {
+                var (total, behind) = await DeleteInBatchesAsync(
+                    ct => orderedStore.DeleteIdleOrderingKeysAsync(_options.DeliveredRetention, _options.CleanupBatchSize, ct), stoppingToken)
+                    .ConfigureAwait(false);
+                keysBehind = behind;
+                if (total > 0)
+                {
+                    Log.IdleKeysDeleted(_logger, total, _options.DeliveredRetention);
+                }
+
+                if (behind)
+                {
+                    Log.IdleKeyCleanupBehind(_logger, total, CatchUpDelay);
+                }
+            }
+            catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+            {
+                return false;
+            }
+            catch (Exception exception)
+            {
+                Log.MaintenanceFailed(_logger, exception, "ordering key cleanup");
+            }
+        }
+
+        return deliveredBehind || keysBehind;
+    }
+
+    /// <summary>Runs <paramref name="deleteBatch"/> until a batch is not full or the per-run cap is reached.</summary>
+    /// <returns>The rows deleted, and whether the last batch was full (more rows are probably eligible).</returns>
+    private async Task<(int Total, bool Behind)> DeleteInBatchesAsync(Func<CancellationToken, Task<int>> deleteBatch, CancellationToken stoppingToken)
+    {
+        var total = 0;
+        var lastBatchFull = false;
+        for (var i = 0; i < MaxCleanupBatchesPerRun && !stoppingToken.IsCancellationRequested; i++)
+        {
+            var deleted = await deleteBatch(stoppingToken).ConfigureAwait(false);
+            total += deleted;
+            lastBatchFull = deleted >= _options.CleanupBatchSize;
+            if (!lastBatchFull)
+            {
+                break;
+            }
+        }
+
+        return (total, lastBatchFull);
     }
 
     private async Task RefreshStatisticsAsync(CancellationToken stoppingToken)

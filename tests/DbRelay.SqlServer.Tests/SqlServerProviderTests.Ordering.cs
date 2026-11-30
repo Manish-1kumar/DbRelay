@@ -461,6 +461,33 @@ public sealed partial class SqlServerProviderTests
     }
 
     [Fact]
+    public async Task A_keyed_enqueue_at_snapshot_isolation_fails_fast_when_another_transaction_created_the_key_later()
+    {
+        // Review KO-02: at SNAPSHOT isolation the key row created by another transaction after this snapshot is invisible to the
+        // UPDATE, and IGNORE_DUP_KEY discards the INSERT, so the upsert loop used to spin until the command timeout. It now gives up
+        // after a few passes with error 51001, and the caller retries the transaction.
+        RequireDatabase(rcsi: false);
+        await using var connection = new SqlConnection(fixture.ConnectionString);
+        await connection.OpenAsync(Ct);
+        var snapshotState = await connection.ExecuteScalarAsync<int>("SELECT snapshot_isolation_state FROM sys.databases WHERE database_id = DB_ID();");
+        Assert.SkipUnless(snapshotState == 1, "ALLOW_SNAPSHOT_ISOLATION is not ON in the test database.");
+
+        var (services, schema) = await CreateAsync(rcsi: false);
+        var outbox = services.GetRequiredService<IOutbox>();
+        var sql = new SqlServerOutboxSql(schema, "outbox_messages");
+
+        await using var transaction = (SqlTransaction)await connection.BeginTransactionAsync(System.Data.IsolationLevel.Snapshot, Ct);
+        await connection.ExecuteScalarAsync<int>($"SELECT COUNT(*) FROM {sql.QualifiedTable};", transaction: transaction); // the snapshot starts here
+
+        await outbox.EnqueueStandaloneAsync(new TestMessage("theirs"), Key("snap"), Ct); // creates the key after the snapshot
+
+        var stopwatch = Stopwatch.StartNew();
+        var exception = await Assert.ThrowsAsync<SqlException>(() => outbox.EnqueueAsync(transaction, new TestMessage("mine"), Key("snap"), Ct));
+        Assert.Equal(SqlServerOutboxSql.KeyReservationConflictError, exception.Number);
+        Assert.True(stopwatch.Elapsed < TimeSpan.FromSeconds(10), $"The enqueue took {stopwatch.Elapsed} to fail.");
+    }
+
+    [Fact]
     public async Task Keys_that_differ_only_by_case_are_one_key_under_a_case_insensitive_collation()
     {
         // ADR 0007 "Collation": stricter ordering, never wrong. Documents SQL Server's default behaviour.

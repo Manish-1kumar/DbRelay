@@ -159,10 +159,9 @@ internal sealed partial class MySqlOutboxSql
 
         // ADR 0007 key cleanup, step 1 of 2 in a READ COMMITTED transaction: lock up to @max_count idle keys with no Pending or
         // Processing message, oldest first. SKIP LOCKED passes over keys an enqueuing transaction holds. The NOT EXISTS is a consistent
-        // read (as in ClaimCandidates). A key enqueued between this statement's snapshot and its row lock has a fresh updated_at, which
-        // the locking read of the row sees, so it is kept as long as the idle period is longer than an enqueue (it is the
-        // delivered-message retention period). Step 2 (GetDeleteKeys) deletes exactly the locked rows, so no statement reads the
-        // table it deletes from (error 1093 cannot occur) and DELETE needs no SKIP LOCKED.
+        // read (as in ClaimCandidates), so it can miss a message committed after its snapshot but before the key row was locked
+        // (review KO-01). Step 2 (GetDeleteKeys) therefore deletes only the locked rows that are still idle. Neither statement reads
+        // the table it deletes from (error 1093 cannot occur), and DELETE needs no SKIP LOCKED.
         SelectIdleKeys =
             $"SELECT k.ordering_key FROM {keys} AS k FORCE INDEX ({Quote(KeysIdleIndexName)}) " +
             $"WHERE k.updated_at < DATE_SUB({Now}, INTERVAL @older_than_us MICROSECOND) AND NOT EXISTS (" +
@@ -404,14 +403,19 @@ internal sealed partial class MySqlOutboxSql
             this);
 
     /// <summary>
-    /// ADR 0007 key cleanup, step 2: deletes the key rows that <see cref="SelectIdleKeys"/> locked in the same transaction.
-    /// Parameters <c>@k0</c>.. (the keys as read, padded by repeating the last one).
+    /// ADR 0007 key cleanup, step 2: deletes the key rows that <see cref="SelectIdleKeys"/> locked in the same transaction, if they
+    /// are still idle. Step 1's NOT EXISTS is a consistent read, so it can miss a message committed after its snapshot but before
+    /// the key row was locked (review KO-01). This statement checks again: under READ COMMITTED it reads a fresh snapshot, and
+    /// under REPEATABLE READ the subquery of a DELETE is a locking read of the latest committed rows. A later keyed enqueue has
+    /// to update the key row first, so it waits for this transaction. Parameters <c>@k0</c>.. (the keys as read, padded by
+    /// repeating the last one).
     /// </summary>
     public string GetDeleteKeys(int bucket) =>
         _deleteKeys.GetOrAdd(
             bucket,
             static (size, sql) =>
-                $"DELETE FROM {sql.Keys} WHERE ordering_key IN ({string.Join(", ", Enumerable.Range(0, size).Select(i => "@k" + i.ToString(CultureInfo.InvariantCulture)))})",
+                $"DELETE k FROM {sql.Keys} AS k WHERE k.ordering_key IN ({string.Join(", ", Enumerable.Range(0, size).Select(i => "@k" + i.ToString(CultureInfo.InvariantCulture)))}) " +
+                $"AND NOT EXISTS (SELECT 1 FROM {sql.Table} AS m FORCE INDEX ({Quote(sql.OrderingIndexName)}) WHERE m.head_key = k.ordering_key)",
             this);
 
     /// <summary><c>(UNHEX(@i0), UNHEX(@t0)), ...</c>: each batch row is guarded by its own token in SQL as well (MY-06).</summary>

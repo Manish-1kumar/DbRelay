@@ -411,12 +411,44 @@ internal sealed class PostgreSqlOutboxStore : IOutboxStore, IOutboxBatchStore, I
 
     public async Task<int> DeleteIdleOrderingKeysAsync(TimeSpan olderThan, int maxCount, CancellationToken cancellationToken)
     {
-        var command = CreateCommand(_settings.DeleteIdleKeysSql);
-        await using (command.ConfigureAwait(false))
+        // Two statements in one READ COMMITTED transaction (review KO-01): lock idle keys, then delete those that are still idle
+        // under a fresh snapshot. One statement cannot do this, because its NOT EXISTS sees only the snapshot taken before the lock.
+        var connection = await _dataSource.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
+        await using (connection.ConfigureAwait(false))
         {
-            command.Parameters.Add(Interval(olderThan));
-            command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = maxCount, NpgsqlDbType = NpgsqlDbType.Integer });
-            return await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+            var transaction = await connection.BeginTransactionAsync(System.Data.IsolationLevel.ReadCommitted, cancellationToken).ConfigureAwait(false);
+            await using (transaction.ConfigureAwait(false))
+            {
+                var keys = new List<string>();
+                var select = new NpgsqlCommand(_settings.SelectIdleKeysSql, connection, transaction) { CommandTimeout = _settings.CommandTimeoutSeconds };
+                await using (select.ConfigureAwait(false))
+                {
+                    select.Parameters.Add(Interval(olderThan));
+                    select.Parameters.Add(new NpgsqlParameter<int> { TypedValue = maxCount, NpgsqlDbType = NpgsqlDbType.Integer });
+                    var reader = await select.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+                    await using (reader.ConfigureAwait(false))
+                    {
+                        while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+                        {
+                            keys.Add(reader.GetString(0));
+                        }
+                    }
+                }
+
+                var deleted = 0;
+                if (keys.Count > 0)
+                {
+                    var delete = new NpgsqlCommand(_settings.DeleteLockedIdleKeysSql, connection, transaction) { CommandTimeout = _settings.CommandTimeoutSeconds };
+                    await using (delete.ConfigureAwait(false))
+                    {
+                        delete.Parameters.Add(new NpgsqlParameter<string[]> { TypedValue = [.. keys], NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text });
+                        deleted = await delete.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+                    }
+                }
+
+                await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
+                return deleted;
+            }
         }
     }
 

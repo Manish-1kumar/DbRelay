@@ -16,7 +16,12 @@ namespace DbRelay.Storage;
 /// <item><description>
 /// <b>Claim.</b> <see cref="IOutboxStore.ClaimAsync"/> claims a keyed message only if no message with the same key and a lower
 /// sequence number is Pending or Processing. A batch never holds two messages of one key. Delivered and dead-lettered
-/// messages do not hold back their key.
+/// messages do not hold back their key. (One exception: a dead letter requeued after its key was deleted can share a
+/// sequence number with a newer message of the key, and the two are then not ordered relative to each other.)
+/// </description></item>
+/// <item><description>
+/// <b>Cleanup.</b> <see cref="DeleteIdleOrderingKeysAsync"/> never deletes a key while it has a Pending or Processing
+/// message, including one committed while the cleanup runs, and never blocks on a key that an enqueuing transaction holds.
 /// </description></item>
 /// <item><description>
 /// <b>Read.</b> <see cref="OutboxMessageDetails.OrderingKey"/> and <see cref="OutboxMessageDetails.OrderingSequence"/> are

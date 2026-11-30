@@ -188,22 +188,27 @@ internal sealed class PostgreSqlSettings
             WHERE m.id = picked.id
             """;
 
-        // ADR 0007 key cleanup. SKIP LOCKED passes over keys an enqueuing transaction holds. A key enqueued between this
-        // statement's snapshot and its row lock has a fresh updated_at, which the re-check of the locked row sees, so it is
-        // kept as long as the idle period is longer than an enqueue (it is the delivered-message retention period).
-        DeleteIdleKeysSql =
+        // ADR 0007 key cleanup, step 1 of 2 in one READ COMMITTED transaction: lock up to $2 idle keys with no Pending or
+        // Processing message, oldest first. SKIP LOCKED passes over keys an enqueuing transaction holds. The NOT EXISTS here reads
+        // this statement's snapshot, so it can miss a message committed after the snapshot but before the key row was locked
+        // (review KO-01). Step 2 therefore checks again.
+        SelectIdleKeysSql =
             $"""
-            WITH picked AS MATERIALIZED (
-                SELECT k.ordering_key FROM {keys} AS k
-                WHERE k.updated_at < now() - $1
-                    AND NOT EXISTS (SELECT 1 FROM {table} AS m WHERE m.ordering_key = k.ordering_key AND m.status IN (0, 1))
-                ORDER BY k.updated_at
-                LIMIT $2
-                FOR UPDATE OF k SKIP LOCKED
-            )
+            SELECT k.ordering_key FROM {keys} AS k
+            WHERE k.updated_at < now() - $1
+                AND NOT EXISTS (SELECT 1 FROM {table} AS m WHERE m.ordering_key = k.ordering_key AND m.status IN (0, 1))
+            ORDER BY k.updated_at
+            LIMIT $2
+            FOR UPDATE OF k SKIP LOCKED
+            """;
+
+        // Step 2: a new statement takes a new snapshot, which sees every message committed before step 1 locked the keys. A later
+        // keyed enqueue has to update the key row first, so it waits for this transaction. Only keys that are still idle are deleted.
+        DeleteLockedIdleKeysSql =
+            $"""
             DELETE FROM {keys} AS d
-            USING picked
-            WHERE d.ordering_key = picked.ordering_key
+            WHERE d.ordering_key = ANY($1)
+                AND NOT EXISTS (SELECT 1 FROM {table} AS m WHERE m.ordering_key = d.ordering_key AND m.status IN (0, 1))
             """;
 
         GetSql = $"SELECT {columns} FROM {table} WHERE id = $1";
@@ -271,7 +276,9 @@ internal sealed class PostgreSqlSettings
 
     public string InsertKeyedSql { get; }
 
-    public string DeleteIdleKeysSql { get; }
+    public string SelectIdleKeysSql { get; }
+
+    public string DeleteLockedIdleKeysSql { get; }
 
     public string ClaimSql { get; }
 

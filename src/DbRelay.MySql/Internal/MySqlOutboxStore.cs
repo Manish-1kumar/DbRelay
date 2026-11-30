@@ -361,7 +361,7 @@ internal sealed class MySqlOutboxStore : IOutboxStore, IOutboxBatchStore, IOrder
         try
         {
             await InsertKeyedCoreAsync(connection, null, records, cancellationToken).ConfigureAwait(false);
-            await _connections.CommitAsync(connection, cancellationToken).ConfigureAwait(false);
+            await _connections.CommitAsync(connection).ConfigureAwait(false);
         }
         catch
         {

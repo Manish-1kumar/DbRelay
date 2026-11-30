@@ -79,6 +79,15 @@ internal sealed class SqlServerOutboxSql
     /// <summary>The maximum number of keys locked by one statement before a multi-statement keyed insert.</summary>
     internal const int MaxKeysPerLockStatement = 1000;
 
+    /// <summary>How many times one key's upsert loop may run before it gives up (review KO-02; see <c>AppendKeyUpsert</c>).</summary>
+    internal const int MaxKeyUpsertPasses = 5;
+
+    /// <summary>
+    /// The error a keyed enqueue raises when it cannot reserve its key's sequence numbers, which happens only under SNAPSHOT
+    /// isolation. The transaction should be retried.
+    /// </summary>
+    internal const int KeyReservationConflictError = 51001;
+
     /// <summary>Rows changed by one bulk delete/requeue statement; keeps each statement well below the 5000-lock escalation threshold.</summary>
     internal const int MaxRowsPerBulkStatement = 1000;
 
@@ -432,7 +441,7 @@ internal sealed class SqlServerOutboxSql
         ArgumentOutOfRangeException.ThrowIfGreaterThan(keyCount, MaxKeysPerLockStatement);
         var sb = new StringBuilder(128 + (keyCount * 420));
         // No SET statements: this runs on the caller's connection, whose session options DbRelay must not change.
-        sb.Append(Now).Append("DECLARE @_s bigint;\n");
+        sb.Append(Now).Append("DECLARE @_s bigint, @_pass int;\n");
         for (var g = 0; g < keyCount; g++)
         {
             AppendKeyUpsert(sb, "@k" + g.ToString(CultureInfo.InvariantCulture), "@_s", rows: 0);
@@ -471,12 +480,26 @@ internal sealed class SqlServerOutboxSql
     /// first, the insert waits for that transaction and is then discarded by <c>IGNORE_DUP_KEY</c> (an informational message, not
     /// an error, so the caller's transaction is unaffected even with XACT_ABORT ON), and the loop runs the <c>UPDATE</c> again on
     /// the now-visible row. The loop also covers a key row deleted by the idle-key cleanup in between: the next insert succeeds.
+    /// <para>
+    /// The loop is bounded (review KO-02). Under <c>SNAPSHOT</c> isolation, a key row that another transaction created after this
+    /// transaction's snapshot is invisible to the <c>UPDATE</c>, while the <c>INSERT</c> keeps being discarded, so without a bound
+    /// the loop would spin, holding its locks, until the command timeout. After <see cref="MaxKeyUpsertPasses"/> passes it raises
+    /// error <see cref="KeyReservationConflictError"/>, and the caller retries the transaction. Under locking or row-versioned
+    /// READ COMMITTED it ends in at most two passes. Requires <c>@_pass int</c> to be declared.
+    /// </para>
     /// </remarks>
     private void AppendKeyUpsert(StringBuilder sb, string keyParameter, string variable, int rows)
     {
         var n = rows.ToString(CultureInfo.InvariantCulture);
         sb.Append("SET ").Append(variable).Append(" = NULL;\n");
+        sb.Append("SET @_pass = 0;\n");
         sb.Append("WHILE ").Append(variable).Append(" IS NULL\nBEGIN\n");
+        sb.Append("    SET @_pass = @_pass + 1;\n");
+        sb.Append("    IF @_pass > ").Append(MaxKeyUpsertPasses.ToString(CultureInfo.InvariantCulture)).Append("\n    BEGIN\n");
+        sb.Append("        THROW ").Append(KeyReservationConflictError.ToString(CultureInfo.InvariantCulture))
+          .Append(", N'DbRelay could not reserve ordering key sequence numbers: the key was created by another transaction after this ")
+          .Append("transaction''s snapshot began (SNAPSHOT isolation). Retry the transaction.', 1;\n");
+        sb.Append("    END;\n");
         sb.Append("    UPDATE ").Append(KeysTable).Append(" SET ").Append(variable).Append(" = [last_seq] = [last_seq] + ").Append(n)
           .Append(", [updated_at] = @_now WHERE [ordering_key] = ").Append(keyParameter).Append(";\n");
         sb.Append("    IF @@ROWCOUNT = 0\n    BEGIN\n");
@@ -499,7 +522,7 @@ internal sealed class SqlServerOutboxSql
             sb.Append(g == 0 ? string.Empty : ", ").Append("@_s").Append(g.ToString(CultureInfo.InvariantCulture)).Append(" bigint");
         }
 
-        sb.Append(";\n");
+        sb.Append(", @_pass int;\n");
         for (var g = 0; g < keyCount; g++)
         {
             // Keys are in ordinal order, so concurrent calls lock shared keys in the same order. After the upsert, @_s{g} is the

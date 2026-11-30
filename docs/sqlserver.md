@@ -142,8 +142,13 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON [dbrelay].[outbox_messages_keys] TO [app
     fail with a duplicate-key error. The second one waits, then continues.
   - Keys are compared with the column's collation. On the default case-insensitive collation, `Order-1` and `order-1` are
     the same key. That makes ordering stricter, never wrong.
-  - Under `SNAPSHOT` isolation, two transactions that use one key at the same time can fail with error 3960, an update
-    conflict. Retry the transaction.
+  - **Under `SNAPSHOT` isolation**, two transactions that use one key at the same time can fail. Retry the transaction in
+    both cases:
+    - Error 3960, an update conflict: another transaction changed the key's row after your snapshot began.
+    - Error 51001: another transaction created the key after your snapshot began, so DbRelay cannot reserve its sequence
+      numbers.
+  - **DbRelay's own short transaction**, for a keyed enqueue without a transaction, runs at your session's current isolation
+    level. DbRelay does not change it, because the setting would stay on your connection afterwards.
 - Wrapped connections (for example MiniProfiler's `ProfiledDbConnection`) are rejected (K10). Pass the inner `SqlConnection`
   and `SqlTransaction`.
 - Statistics (`GetStatisticsAsync`, gauges, threshold health checks) read with `READPAST`, so rows locked at that instant are

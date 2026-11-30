@@ -308,6 +308,103 @@ public abstract partial class OutboxStoreConformanceTests
     }
 
     [Fact]
+    public async Task Ordering_idle_key_cleanup_racing_keyed_enqueues_keeps_every_key_in_order()
+    {
+        // Review KO-01. The cleanup must never delete a key whose message committed after the cleanup's snapshot but before it
+        // locked the key row. If it did, the key would restart at 1 and the next message would be delivered before that one.
+        // Each producer owns one key, so its call order is the key's commit order. It enqueues two messages into an idle key,
+        // while a cleanup with zero retention runs in a tight loop, then waits for both to be delivered.
+        RequireOrdering();
+        const int Keys = 4;
+        var keys = Enumerable.Range(0, Keys).Select(k => $"race-{k}").ToArray();
+        var enqueued = keys.ToDictionary(k => k, _ => new List<Guid>(), StringComparer.Ordinal);
+        var claimedOrder = keys.ToDictionary(k => k, _ => new List<Guid>(), StringComparer.Ordinal);
+        var deliveredSignal = keys.ToDictionary(k => k, _ => new SemaphoreSlim(0), StringComparer.Ordinal);
+        var gate = new object();
+        var keysDeleted = 0;
+        var producing = Keys;
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(Ct);
+        stop.CancelAfter(TimeSpan.FromSeconds(3));
+
+        async Task ProduceAsync(string key)
+        {
+            try
+            {
+                while (!stop.IsCancellationRequested)
+                {
+                    // Not cancellable mid-call: a cancelled enqueue might or might not have committed.
+                    enqueued[key].Add(await EnqueueStandaloneAsync(new TestMessage("a"), Key(key)));
+                    enqueued[key].Add(await EnqueueStandaloneAsync(new TestMessage("b"), Key(key)));
+                    for (var i = 0; i < 2; i++)
+                    {
+                        if (!await deliveredSignal[key].WaitAsync(TimeSpan.FromSeconds(15), Ct))
+                        {
+                            return; // a message is stuck; the assertions below report it
+                        }
+                    }
+                }
+            }
+            finally
+            {
+                Interlocked.Decrement(ref producing);
+            }
+        }
+
+        async Task ConsumeAsync()
+        {
+            var idle = 0;
+            while (Volatile.Read(ref producing) > 0 || idle < 20)
+            {
+                var token = Guid.NewGuid();
+                var batch = await ClaimAsync(batchSize: 10, token: token);
+                if (batch.Count == 0)
+                {
+                    idle++;
+                    await Task.Delay(5, Ct);
+                    continue;
+                }
+
+                idle = 0;
+                foreach (var message in batch)
+                {
+                    lock (gate)
+                    {
+                        claimedOrder[message.OrderingKey!].Add(message.Id);
+                    }
+
+                    Assert.True(await Store.MarkDeliveredAsync(message.Id, token, Ct));
+                    deliveredSignal[message.OrderingKey!].Release();
+                }
+            }
+        }
+
+        async Task CleanUpAsync()
+        {
+            while (!stop.IsCancellationRequested)
+            {
+                Interlocked.Add(ref keysDeleted, await OrderedStore.DeleteIdleOrderingKeysAsync(TimeSpan.Zero, 100, Ct));
+            }
+        }
+
+        await Task.WhenAll(
+            keys.Select(k => Task.Run(() => ProduceAsync(k), Ct))
+                .Append(Task.Run(CleanUpAsync, Ct))
+                .Append(Task.Run(ConsumeAsync, Ct))
+                .Append(Task.Run(ConsumeAsync, Ct)));
+
+        Assert.True(keysDeleted > 0, "The cleanup never deleted an idle key, so the race was not exercised.");
+        foreach (var key in keys)
+        {
+            Assert.Equal(enqueued[key], claimedOrder[key]);
+        }
+
+        foreach (var signal in deliveredSignal.Values)
+        {
+            signal.Dispose();
+        }
+    }
+
+    [Fact]
     public async Task Ordering_EnsureCreated_is_still_idempotent_with_ordering_objects()
     {
         RequireOrdering();

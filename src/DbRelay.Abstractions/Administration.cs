@@ -42,12 +42,18 @@ public interface IOutboxAdmin
     /// Moves a dead-lettered message back to <see cref="OutboxMessageStatus.Pending"/> with its attempt count reset, so it is
     /// delivered again. Messages in any other status are not changed.
     /// </summary>
+    /// <remarks>
+    /// A message with an ordering key keeps its sequence number. It is delivered after the messages of its key that came
+    /// behind it and were already delivered, so out of order. Until it is delivered or dead-lettered again, the key's later
+    /// Pending messages wait for it.
+    /// </remarks>
     /// <param name="messageId">The message ID.</param>
     /// <param name="cancellationToken">Cancels the operation.</param>
     /// <returns><see langword="true"/> if the message was dead-lettered and has been requeued.</returns>
     Task<bool> RequeueAsync(Guid messageId, CancellationToken cancellationToken = default);
 
     /// <summary>Requeues up to <paramref name="maxCount"/> dead-lettered messages, oldest first.</summary>
+    /// <remarks>Messages with an ordering key behave as described for <see cref="RequeueAsync"/>.</remarks>
     /// <param name="messageType">Only requeue messages of this type, or <see langword="null"/> for all types.</param>
     /// <param name="maxCount">The maximum number of messages to requeue (1 to 10000).</param>
     /// <param name="cancellationToken">Cancels the operation.</param>

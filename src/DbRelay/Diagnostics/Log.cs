@@ -66,4 +66,10 @@ internal static partial class Log
 
     [LoggerMessage(1101, LogLevel.Warning, "DbRelay maintenance task '{Task}' failed.")]
     public static partial void MaintenanceFailed(ILogger logger, Exception exception, string task);
+
+    [LoggerMessage(1103, LogLevel.Information, "DbRelay cleanup deleted {Count} idle ordering key(s) older than {Retention}.")]
+    public static partial void IdleKeysDeleted(ILogger logger, int count, TimeSpan retention);
+
+    [LoggerMessage(1104, LogLevel.Warning, "DbRelay ordering key cleanup is behind: it deleted the per-run maximum of {Count} idle key(s) and will run again in {Delay}.")]
+    public static partial void IdleKeyCleanupBehind(ILogger logger, int count, TimeSpan delay);
 }
