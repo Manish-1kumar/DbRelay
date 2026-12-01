@@ -51,6 +51,11 @@ The 2026-11-29 runs use the 0.4.0 per-key ordering code (ADR 0007). About half o
 keys, and they check two more invariants: each key's sequence is gap-free, and each key's first deliveries reached the sink in
 sequence order.
 
+After the pre-release review fixes (KO-01 to KO-13, commit `fa66048`), a 20-minute soak on each of the five databases passed
+11/11 on 2026-12-01. Each run committed 2,426 to 2,645 messages, with 17 to 22 hard kills, and had 0 lost, 0 out of order and 0
+unexpected errors. The GitHub Actions runs are 46556859271 (PostgreSQL), 46556863936 (SQL Server), 46556868781 (Oracle),
+46556874324 (MySQL 8.4) and 46556879291 (MariaDB 11.8).
+
 The "0.2 backlog" runs use the code after these changes:
 - the payload budgets (CR-18);
 - the multi-row PostgreSQL insert;

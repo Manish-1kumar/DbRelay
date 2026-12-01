@@ -2397,7 +2397,7 @@ Independent pre-release review of branch `per-key-ordering` at `a610892` (PR #8,
     - on PostgreSQL, set `updated_at` from `statement_timestamp()` or `clock_timestamp()` instead of the transaction start.
   - Add deterministic tests with a pause seam between the cleanup's snapshot and its lock, like Oracle's OR-01 `:pause_ms`.
   - Run one soak with cleanup on and `DeliveredRetention = 0`.
-- **Status:** Fixed. PostgreSQL: two statements in one READ COMMITTED transaction, so the delete re-checks under a fresh snapshot. MySQL: the step-2 DELETE re-checks NOT EXISTS. New conformance test `Ordering_idle_key_cleanup_racing_keyed_enqueues_keeps_every_key_in_order` (all providers). Mutation-checked on PostgreSQL 17.5: the old code failed it in 4 of 5 runs; the fix passed every run. (2026-11-30)
+- **Status:** Fixed. PostgreSQL: two statements in one READ COMMITTED transaction, so the delete re-checks under a fresh snapshot. MySQL: the step-2 DELETE re-checks NOT EXISTS (single-table form; the multi-table form failed with "No database selected"). New conformance test `Ordering_idle_key_cleanup_racing_keyed_enqueues_keeps_every_key_in_order` (all providers). Mutation-checked on PostgreSQL 17.5: the old code failed it in 4 of 5 runs; the fix passed every run. Green on all five databases in CI run 46553284684. (2026-11-30)
 
 #### KO-02 (Medium): under SNAPSHOT isolation, a SQL Server keyed enqueue spins until the command timeout when the key row was created after the caller's snapshot began
 
@@ -2429,7 +2429,7 @@ Independent pre-release review of branch `per-key-ordering` at `a610892` (PR #8,
   - Pass `IsolationLevel.ReadCommitted` when DbRelay begins its own transaction.
   - Add a SNAPSHOT test for the new-key race.
   - Correct `docs/sqlserver.md` and the ADR's wording.
-- **Status:** Fixed. The upsert loop stops after 5 passes with error 51001 ("retry the transaction"). New SQL Server test at SNAPSHOT isolation (the RCSI-off test database now has ALLOW_SNAPSHOT_ISOLATION ON). docs/sqlserver.md and ADR 0007 say that DbRelay's own transaction keeps the session's isolation level. Verified only in CI (no local SQL Server). (2026-11-30)
+- **Status:** Fixed. The upsert loop stops after 5 passes with error 51001 ("retry the transaction"). New SQL Server test at SNAPSHOT isolation (the RCSI-off test database now has ALLOW_SNAPSHOT_ISOLATION ON). docs/sqlserver.md and ADR 0007 say that DbRelay's own transaction keeps the session's isolation level. Verified in CI run 46553284684 (SQL Server 2019, 2022 and 2025). (2026-11-30)
 
 #### KO-03 (Medium): on PostgreSQL, every `EnsureCreatedAsync` now takes an ACCESS EXCLUSIVE lock on the outbox table, even when the schema is already at version 2
 
