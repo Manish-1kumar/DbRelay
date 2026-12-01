@@ -57,6 +57,8 @@ Found by the pre-release review of the ordering work, before any release:
 
 ### Other
 
+- **CI: Oracle runs in parallel jobs**, one per target framework, each with its own Oracle Free container. Run one after
+  another inside the build job, the suites exceeded the job's 45-minute limit.
 - **Soak runs on the 0.4.0 code.** A 5 h 20 min soak on each of PostgreSQL 17, SQL Server 2022, Oracle 23ai, MySQL 8.4 and
   MariaDB 11.8 passed 11/11 invariants with 0 lost messages and no out-of-order first delivery for any ordering key
   (`docs/soak/2026-11-29-*.md`). `soak.yml` now also runs PostgreSQL and SQL Server.

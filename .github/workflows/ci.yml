@@ -48,15 +48,7 @@ jobs:
         options: >-
           --health-cmd "/opt/mssql-tools18/bin/sqlcmd -C -S localhost -U sa -P \"$MSSQL_SA_PASSWORD\" -Q 'SELECT 1' -b"
           --health-interval 10s --health-timeout 5s --health-retries 30
-      # Oracle Database 23ai Free (gvenzl images: https://github.com/gvenzl/oci-oracle-free). Tests connect as SYSTEM because each
-      # test creates its own schema, which in Oracle is a user.
-      oracle:
-        image: gvenzl/oracle-free:23-slim-faststart
-        env:
-          ORACLE_PASSWORD: ${{ env.ORACLE_PASSWORD }}
-        ports: ["1521:1521"]
-        options: >-
-          --health-cmd healthcheck.sh --health-interval 10s --health-timeout 5s --health-retries 60
+      # Oracle runs in the "oracle" job below, one job per target framework.
       # MySQL 8.4 LTS. Tests connect as root because each test creates its own schema, which in MySQL is a database.
       mysql:
         image: mysql:8.4
@@ -69,7 +61,7 @@ jobs:
     env:
       DBRELAY_TEST_POSTGRES: "Host=localhost;Port=5432;Username=postgres;Password=postgres;Database=dbrelay_tests;Include Error Detail=true"
       DBRELAY_TEST_SQLSERVER: "Server=localhost,1433;User ID=sa;Password=DbRelay_CI_Pa55w0rd!;TrustServerCertificate=true;Database=dbrelay_tests"
-      DBRELAY_TEST_ORACLE: "User Id=system;Password=DbRelay_CI_Pa55w0rd;Data Source=localhost:1521/FREEPDB1"
+      DBRELAY_TEST_ORACLE: "" # the Oracle suite runs in the "oracle" job; here its tests are skipped
       DBRELAY_TEST_MYSQL: "Server=127.0.0.1;Port=3306;User ID=root;Password=DbRelay_CI_Pa55w0rd;SslMode=Preferred;AllowPublicKeyRetrieval=true"
 
     steps:
@@ -103,20 +95,9 @@ jobs:
       - name: Build
         run: dotnet build DbRelay.slnx -c Release --no-restore
 
-      # Oracle Free is limited to 2 CPUs. Four target frameworks hitting it at once made some statements exceed the 30-second
-      # command timeout (ORA-01013), so the Oracle suite runs in the next step, one target framework at a time. Here its
-      # tests are skipped (DBRELAY_TEST_ORACLE is empty), and the next step runs every one of them.
-      - name: Test (unit, conformance, providers, integration; all target frameworks; Oracle in the next step)
-        env:
-          DBRELAY_TEST_ORACLE: ""
+      # Oracle is not tested here (DBRELAY_TEST_ORACLE is empty, so its tests are skipped): see the "oracle" job.
+      - name: Test (unit, conformance, providers, integration; all target frameworks)
         run: dotnet test --solution DbRelay.slnx -c Release --no-build --results-directory TestResults
-
-      - name: Test Oracle (one target framework at a time)
-        run: |
-          set -e
-          for framework in net8.0 net9.0 net10.0 net11.0; do
-            dotnet test --project tests/DbRelay.Oracle.Tests -c Release --no-build -f "$framework" --results-directory TestResults
-          done
 
       - name: Dependency vulnerability report (direct + transitive)
         run: |
@@ -220,30 +201,41 @@ jobs:
         run: dotnet test --project tests/DbRelay.SqlServer.Tests -c Release -f net10.0
 
   # Oracle 23ai Free runs in build-test. 21c XE is the oldest Oracle version with a free container image.
-  oracle-compat:
-    name: Oracle ${{ matrix.oracle.name }} compatibility
+  # Oracle Database Free is limited to 2 CPUs, and one target framework's suite takes 7 to 20 minutes on a GitHub runner. Each
+  # target framework therefore gets its own job and its own container, in parallel. (Four frameworks on one container made
+  # statements exceed the 30-second command timeout, ORA-01013; one after another they exceeded the build job's time limit.)
+  # Images: https://github.com/gvenzl/oci-oracle-free. Tests connect as SYSTEM because each test creates its own schema, which
+  # in Oracle is a user.
+  oracle:
+    name: Oracle ${{ matrix.name }} (${{ matrix.framework }})
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
-        oracle:
-          - { name: "21c XE", image: "gvenzl/oracle-xe:21-slim-faststart", service: "XEPDB1" }
+        include:
+          - { name: "23ai Free", image: "gvenzl/oracle-free:23-slim-faststart", service: "FREEPDB1", framework: net8.0 }
+          - { name: "23ai Free", image: "gvenzl/oracle-free:23-slim-faststart", service: "FREEPDB1", framework: net9.0 }
+          - { name: "23ai Free", image: "gvenzl/oracle-free:23-slim-faststart", service: "FREEPDB1", framework: net10.0 }
+          - { name: "23ai Free", image: "gvenzl/oracle-free:23-slim-faststart", service: "FREEPDB1", framework: net11.0 }
+          - { name: "21c XE", image: "gvenzl/oracle-xe:21-slim-faststart", service: "XEPDB1", framework: net10.0 }
     services:
       oracle:
-        image: ${{ matrix.oracle.image }}
+        image: ${{ matrix.image }}
         env:
           ORACLE_PASSWORD: ${{ env.ORACLE_PASSWORD }}
         ports: ["1521:1521"]
         options: >-
           --health-cmd healthcheck.sh --health-interval 10s --health-timeout 5s --health-retries 60
     env:
-      DBRELAY_TEST_ORACLE: "User Id=system;Password=DbRelay_CI_Pa55w0rd;Data Source=localhost:1521/${{ matrix.oracle.service }}"
+      DBRELAY_TEST_ORACLE: "User Id=system;Password=DbRelay_CI_Pa55w0rd;Data Source=localhost:1521/${{ matrix.service }}"
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-dotnet@v6
         with:
           dotnet-version: |
+            8.0.x
+            9.0.x
             10.0.x
             11.0.x
       - uses: actions/cache@v6
@@ -252,9 +244,9 @@ jobs:
           key: nuget-${{ runner.os }}-${{ hashFiles('Directory.Packages.props', '**/*.csproj', 'global.json') }}
           restore-keys: nuget-${{ runner.os }}-
       - name: Record the Oracle version
-        run: docker exec ${{ job.services.oracle.id }} bash -c "echo 'SELECT BANNER_FULL FROM V\$VERSION;' | sqlplus -s system/$ORACLE_PASSWORD@localhost:1521/${{ matrix.oracle.service }}" || true
-      - name: Oracle provider tests (net10.0)
-        run: dotnet test --project tests/DbRelay.Oracle.Tests -c Release -f net10.0
+        run: docker exec ${{ job.services.oracle.id }} bash -c "echo 'SELECT BANNER_FULL FROM V\$VERSION;' | sqlplus -s system/$ORACLE_PASSWORD@localhost:1521/${{ matrix.service }}" || true
+      - name: Oracle provider tests (${{ matrix.framework }})
+        run: dotnet test --project tests/DbRelay.Oracle.Tests -c Release -f ${{ matrix.framework }}
 
   # MySQL 8.4 runs in build-test. MySQL 8.0 covers Aurora MySQL 3 and RDS for MySQL 8.0; MySQL 9 is the innovation line.
   # MariaDB 10.11, 11.4 and 11.8 are its LTS lines; 11.8 turns innodb_snapshot_isolation on by default (MY-11).
