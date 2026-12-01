@@ -28,6 +28,22 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   - The maintenance service removes idle keys after `DeliveredRetention`, in batches with catch-up. New events: 1103 (idle
     keys deleted) and 1104 (key cleanup behind).
   - See [docs/ordering.md](docs/ordering.md).
+- **Backlog per destination** (ADR 0008, issue #9). All of it is opt-in.
+  - `IOutboxAdmin.GetDestinationBacklogAsync(maxDestinations)` lists each destination's due messages and how long the
+    oldest has waited, oldest first. The new interface member has a default implementation, so other `IOutboxAdmin`
+    implementations keep compiling.
+  - `OutboxQuery.Destination` filters `QueryAsync` by destination.
+  - `MaintenanceOptions.DestinationStatisticsEnabled` and `MaxDestinationsInStatistics` add the gauges
+    `dbrelay.destination.due` and `dbrelay.destination.oldest_due_age`, tagged `dbrelay.destination`.
+  - A new storage capability, `IOutboxDestinationBacklogStore`, implemented by every built-in provider. New event: 1105.
+- **Idempotent consumers, shown end to end** (issue #10).
+  - A crash test commits a consumer's effect, kills the worker before the acknowledgement, and asserts that the
+    redelivered message (same ID) applies the effect once.
+  - The soak harness gains a twelfth invariant: each delivered message's effect was applied exactly once, by a
+    deduplicating consumer.
+  - A new sample, `samples/IdempotentConsumer.Sample`.
+- **EF Core guide** ([docs/efcore.md](docs/efcore.md)). EF Core, Dapper and DbRelay share one connection and transaction,
+  in either direction. Tested with EF Core 10 on PostgreSQL. DbRelay itself still doesn't depend on EF Core.
 - **`DbRelay.MariaDb` package.** `relay.UseMariaDb(...)` registers the `DbRelay.MySql` provider under MariaDB's own name. It
   depends on `DbRelay.MySql` and adds no other code, so the behaviour and the schema are the same. `DbRelay.MySql` still
   supports MariaDB as before. See [docs/mysql.md](docs/mysql.md#mariadb).

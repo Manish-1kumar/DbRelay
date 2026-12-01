@@ -7,6 +7,7 @@ repository README and in `docs/` are copied from these files (look for `// snipp
 |---|---|---|---|
 | [`PostgreSql.Sample`](PostgreSql.Sample) | ASP.NET Core minimal API | PostgreSQL | `POST /orders` writes an order with Dapper and enqueues `OrderCreated` in the same `NpgsqlTransaction`; logging handler; health check; `GET /outbox/stats` and `GET /outbox/messages/{id}` via `IOutboxAdmin` |
 | [`SqlServer.Sample`](SqlServer.Sample) | Worker Service | SQL Server | Enqueue inside a `SqlTransaction` with Dapper; typed deserialization in the handler; explicit retry configuration; `DisableDispatcher()` as the enqueue-only alternative |
+| [`IdempotentConsumer.Sample`](IdempotentConsumer.Sample) | Worker Service | PostgreSQL | An idempotent consumer: the handler records `OutboxMessage.Id` and writes its invoice in one transaction, so a redelivered message has no second effect. One lost acknowledgement is simulated: 3 orders, 4 deliveries, 3 invoices |
 | [`CustomHandler.Sample`](CustomHandler.Sample) | ASP.NET Core host | PostgreSQL | A webhook `IMessageDeliveryHandler` using `IHttpClientFactory`: 2xx is Delivered, 408/429/503 is Retry with `Retry-After`, other 4xx is DeadLetter, and the message ID is sent as `Idempotency-Key`. Includes an in-process webhook receiver |
 
 Every sample calls `IOutboxSchemaManager.EnsureCreatedAsync()` at startup, which creates the outbox schema (for example
@@ -37,6 +38,20 @@ dotnet run --project samples/SqlServer.Sample -c Release
 # Custom webhook handler (listens on http://localhost:5080 and posts to its own /webhook endpoint)
 $env:ConnectionStrings__Outbox = "Host=localhost;Username=postgres;Password=postgres;Database=postgres"
 dotnet run --project samples/CustomHandler.Sample -c Release
+```
+
+```powershell
+# Idempotent consumer: enqueues 3 orders, simulates one lost acknowledgement, prints the totals and exits
+$env:ConnectionStrings__Outbox = "Host=localhost;Username=postgres;Password=postgres;Database=postgres"
+dotnet run --project samples/IdempotentConsumer.Sample -c Release
+```
+
+The idempotent consumer creates the schemas `idempotent_sample` (outbox) and `receiver` (its "receiving system").
+Recorded on 2026-12-01 against PostgreSQL 17.5, with message IDs replaced by `<id>`:
+
+```text
+Delivery of message <id> (orders.placed) failed on attempt 1/10; retrying in 00:00:01. Reason: simulated lost acknowledgement
+Orders: 3. Deliveries: 4. Invoices: 3.
 ```
 
 To post to a real webhook instead of the in-process receiver, set `Webhook__Url` to its absolute URL and

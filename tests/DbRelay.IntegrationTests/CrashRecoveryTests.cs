@@ -191,6 +191,85 @@ public sealed class CrashRecoveryTests(PostgreSqlFixture fixture) : IDisposable
         Assert.Equal(MaxAttempts + 1, spawns);
     }
 
+    [Fact]
+    public async Task An_effect_committed_before_a_crash_is_applied_once_when_the_message_is_redelivered()
+    {
+        // Issue #10: the boundary that matters for the application. The consumer commits its effect, then its process dies before
+        // the acknowledgement. DbRelay redelivers the same message ID (at-least-once); an idempotent consumer, which records the ID
+        // in the same transaction as its effect, applies the effect only once.
+        await using var schema = await TestSchema.CreateAsync(fixture);
+        await using (var connection = await fixture.DataSource.OpenConnectionAsync(Ct))
+        {
+            await connection.ExecuteAsync(
+                $"""
+                CREATE TABLE "{schema.Name}".applied_effects (message_id uuid PRIMARY KEY);
+                CREATE TABLE "{schema.Name}".effect_total (id int PRIMARY KEY, applied bigint NOT NULL);
+                INSERT INTO "{schema.Name}".effect_total VALUES (1, 0);
+                """);
+        }
+
+        Guid id;
+        await using (var producer = schema.CreateProducer())
+        {
+            id = await schema.EnqueueOrderAsync(producer.GetRequiredService<IOutbox>(), 1, cancellationToken: Ct);
+        }
+
+        Directory.CreateDirectory(_markerDirectory);
+        var marker = Path.Combine(_markerDirectory, "worker.log");
+        using (var worker = ChildWorker.Start(fixture.ConnectionStringFor("dbrelay-it-effect", 5), schema.Name, marker, "effect-kill", 5, Lease, DeliveryTimeout))
+        {
+            await Wait.UntilAsync(() => worker.HasExited, TimeSpan.FromSeconds(60), "the child worker to apply the effect and kill itself");
+        }
+
+        Assert.Equal([$"DELIVERED {id} 1"], ChildWorker.ReadDeliveries(marker));
+        Assert.Contains($"EFFECT {id} applied", ChildWorker.ReadMarker(marker));
+        Assert.Equal(OutboxMessageStatus.Processing, (await schema.GetRequiredRowAsync(id)).State); // no acknowledgement was written
+
+        // A second worker gets the same message after the lease expires. The same idempotent handler sees the recorded ID.
+        var outcomes = new ConcurrentQueue<(Guid Id, int Attempt, bool Applied)>();
+        using var host = RelayHost.Build(
+            schema,
+            "dbrelay-it-effect-recover",
+            async (message, ct) =>
+            {
+                outcomes.Enqueue((message.Id, message.Attempt, await ApplyEffectOnceAsync(schema.Name, message.Id, ct)));
+                return DeliveryResult.Delivered();
+            },
+            d =>
+            {
+                d.LeaseDuration = Lease;
+                d.DeliveryTimeout = DeliveryTimeout;
+                d.PollingInterval = TimeSpan.FromMilliseconds(100);
+            });
+        await host.StartAsync(Ct);
+        await Wait.UntilAsync(
+            async () => (await schema.GetRequiredRowAsync(id)).State == OutboxMessageStatus.Delivered,
+            TimeSpan.FromSeconds(30),
+            "the message to be redelivered");
+        await host.StopAsync(Ct);
+
+        Assert.Equal([(id, 2, false)], outcomes.ToArray()); // delivered twice in total, applied on the first delivery only
+        await using var check = await fixture.DataSource.OpenConnectionAsync(Ct);
+        Assert.Equal(1L, await check.ExecuteScalarAsync<long>($"SELECT count(*) FROM \"{schema.Name}\".applied_effects WHERE message_id = @id", new { id }));
+        Assert.Equal(1L, await check.ExecuteScalarAsync<long>($"SELECT applied FROM \"{schema.Name}\".effect_total WHERE id = 1"));
+    }
+
+    /// <summary>The idempotent-consumer pattern, as in the crash worker: the ID record and the effect commit together.</summary>
+    private async Task<bool> ApplyEffectOnceAsync(string schemaName, Guid messageId, CancellationToken cancellationToken)
+    {
+        await using var connection = await fixture.DataSource.OpenConnectionAsync(cancellationToken);
+        await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
+        var applied = await connection.ExecuteAsync(
+            $"INSERT INTO \"{schemaName}\".applied_effects (message_id) VALUES (@messageId) ON CONFLICT DO NOTHING", new { messageId }, transaction) == 1;
+        if (applied)
+        {
+            await connection.ExecuteAsync($"UPDATE \"{schemaName}\".effect_total SET applied = applied + 1 WHERE id = 1", transaction: transaction);
+        }
+
+        await transaction.CommitAsync(cancellationToken);
+        return applied;
+    }
+
     private async Task<long> CountSessionsAsync(string applicationName)
     {
         await using var connection = await fixture.DataSource.OpenConnectionAsync();

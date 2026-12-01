@@ -14,7 +14,7 @@ namespace DbRelay.Oracle.Internal;
 /// lock their keys and number their records in the same statement, and claims take only the first pending or leased message of
 /// each key.
 /// </summary>
-internal sealed class OracleOutboxStore : IOutboxStore, IOutboxBatchStore, IOrderedOutboxStore
+internal sealed class OracleOutboxStore : IOutboxStore, IOutboxBatchStore, IOrderedOutboxStore, IOutboxDestinationBacklogStore
 {
     /// <summary>Upper bound for intervals (about 54 years), far beyond any configurable delay or lease.</summary>
     private static readonly TimeSpan MaxInterval = TimeSpan.FromDays(20000);
@@ -494,7 +494,8 @@ internal sealed class OracleOutboxStore : IOutboxStore, IOutboxBatchStore, IOrde
             return Task.FromResult<IReadOnlyList<OutboxMessageDetails>>([]);
         }
 
-        var text = _sql.GetQuery(query.Status is not null, query.MessageType is not null, query.CreatedAfter is not null, query.CreatedBefore is not null);
+        var text = _sql.GetQuery(
+            query.Status is not null, query.MessageType is not null, query.CreatedAfter is not null, query.CreatedBefore is not null, query.Destination is not null);
         return _connections.ExecuteAsync<IReadOnlyList<OutboxMessageDetails>>(
             async (connection, ct) =>
             {
@@ -520,6 +521,11 @@ internal sealed class OracleOutboxStore : IOutboxStore, IOutboxBatchStore, IOrde
                     if (query.CreatedBefore is { } before)
                     {
                         parameters.Add(Timestamp("created_before", before.UtcDateTime));
+                    }
+
+                    if (query.Destination is { } destination)
+                    {
+                        parameters.Add(Text("destination", destination));
                     }
 
                     parameters.Add(Number("skip", query.Skip));
@@ -567,6 +573,34 @@ internal sealed class OracleOutboxStore : IOutboxStore, IOutboxBatchStore, IOrde
                                 : TimeSpan.FromMilliseconds(Math.Max(0, Convert.ToDouble(reader.GetValue(4), CultureInfo.InvariantCulture))),
                         };
                     }
+                }
+            },
+            cancellationToken);
+
+    public Task<IReadOnlyList<OutboxDestinationBacklog>> GetDestinationBacklogAsync(int maxDestinations, CancellationToken cancellationToken) =>
+        _connections.ExecuteAsync<IReadOnlyList<OutboxDestinationBacklog>>(
+            async (connection, ct) =>
+            {
+                var command = _connections.CreateCommand(connection, _sql.DestinationBacklog);
+                await using (command.ConfigureAwait(false))
+                {
+                    command.Parameters.Add(Number("max_destinations", maxDestinations));
+                    var result = new List<OutboxDestinationBacklog>();
+                    var reader = await command.ExecuteReaderAsync(ct).ConfigureAwait(false);
+                    await using (reader.ConfigureAwait(false))
+                    {
+                        while (await reader.ReadAsync(ct).ConfigureAwait(false))
+                        {
+                            result.Add(new OutboxDestinationBacklog
+                            {
+                                Destination = reader.IsDBNull(0) ? null : reader.GetString(0), // an empty destination is NULL in Oracle (K17)
+                                Due = Convert.ToInt64(reader.GetValue(1), CultureInfo.InvariantCulture),
+                                OldestDueAge = TimeSpan.FromMilliseconds(Math.Max(0, Convert.ToDouble(reader.GetValue(2), CultureInfo.InvariantCulture))),
+                            });
+                        }
+                    }
+
+                    return result;
                 }
             },
             cancellationToken);

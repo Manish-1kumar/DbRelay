@@ -88,4 +88,18 @@ public sealed class MaintenanceOptions
     /// to disable the gauges. Defaults to 1 minute.
     /// </summary>
     public TimeSpan? StatisticsInterval { get; set; } = TimeSpan.FromMinutes(1);
+
+    /// <summary>
+    /// Whether each statistics refresh also reads the due messages per destination, for the <c>dbrelay.destination.due</c> and
+    /// <c>dbrelay.destination.oldest_due_age</c> gauges, tagged <c>dbrelay.destination</c> (ADR 0008). Defaults to
+    /// <see langword="false"/>. It needs <see cref="StatisticsInterval"/>. The query reads every due row, so its cost grows with
+    /// the backlog.
+    /// </summary>
+    public bool DestinationStatisticsEnabled { get; set; }
+
+    /// <summary>
+    /// The maximum number of destinations reported per refresh (1 to 1000), the ones whose oldest due message is oldest first.
+    /// Caps the number of metric series, because destinations are free-form text. Defaults to 50.
+    /// </summary>
+    public int MaxDestinationsInStatistics { get; set; } = 50;
 }

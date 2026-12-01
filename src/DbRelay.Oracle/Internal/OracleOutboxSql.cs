@@ -246,6 +246,18 @@ internal sealed class OracleOutboxSql
                   FROM {table} t WHERE {ClaimKey} IS NOT NULL) c
             """;
 
+        // ADR 0008: due messages per destination, oldest first, through the claim index's function-based key.
+        DestinationBacklog =
+            $"""
+            SELECT DESTINATION, due,
+                   EXTRACT(DAY FROM age) * 86400000 + EXTRACT(HOUR FROM age) * 3600000 + EXTRACT(MINUTE FROM age) * 60000
+                   + ROUND(EXTRACT(SECOND FROM age) * 1000)
+            FROM (SELECT DESTINATION, COUNT(*) AS due, MIN(due_at) AS oldest, {Now} - MIN(due_at) AS age
+                  FROM (SELECT {Hint("INDEX", ClaimIndexName)} t.DESTINATION, {ClaimKey} AS due_at FROM {table} t WHERE {ClaimKey} <= {Now})
+                  GROUP BY DESTINATION)
+            ORDER BY oldest FETCH FIRST :max_destinations ROWS ONLY
+            """;
+
         Requeue =
             $"UPDATE {table} SET STATUS = 0, AVAILABLE_AT = {Now}, ATTEMPT_COUNT = 0, DEAD_LETTERED_AT = NULL, LOCK_TOKEN = NULL " +
             "WHERE ID = :id AND STATUS = 3";
@@ -333,6 +345,8 @@ internal sealed class OracleOutboxSql
     public string SelectById { get; }
 
     public string Statistics { get; }
+
+    public string DestinationBacklog { get; }
 
     public string Requeue { get; }
 
@@ -500,7 +514,7 @@ internal sealed class OracleOutboxSql
     /// The admin page query: the narrow keys are filtered, sorted and paged first, then the page's full rows are fetched by primary
     /// key (as the other providers do, CR-21).
     /// </summary>
-    public string GetQuery(bool byStatus, bool byType, bool createdAfter, bool createdBefore)
+    public string GetQuery(bool byStatus, bool byType, bool createdAfter, bool createdBefore, bool byDestination = false)
     {
         var keys = new StringBuilder($"SELECT ID, CREATED_AT FROM {Table}");
         var separator = " WHERE ";
@@ -517,6 +531,7 @@ internal sealed class OracleOutboxSql
         Filter(byType, "MESSAGE_TYPE = :message_type");
         Filter(createdAfter, "CREATED_AT >= :created_after");
         Filter(createdBefore, "CREATED_AT < :created_before");
+        Filter(byDestination, "DESTINATION = :destination"); // ADR 0008
         keys.Append(" ORDER BY CREATED_AT, ID OFFSET :skip ROWS FETCH NEXT :take ROWS ONLY");
 
         var columns = string.Join(", ", DetailColumns.Select(c => "m." + c));

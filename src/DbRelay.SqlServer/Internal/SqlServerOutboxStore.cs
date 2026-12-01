@@ -8,7 +8,7 @@ using Microsoft.Data.SqlClient;
 namespace DbRelay.SqlServer.Internal;
 
 /// <summary>The SQL Server <see cref="IOutboxStore"/>, with the batch (ADR 0003) and per-key ordering (ADR 0007) capabilities.</summary>
-internal sealed class SqlServerOutboxStore : IOutboxStore, IOutboxBatchStore, IOrderedOutboxStore
+internal sealed class SqlServerOutboxStore : IOutboxStore, IOutboxBatchStore, IOrderedOutboxStore, IOutboxDestinationBacklogStore
 {
     /// <summary>Upper bound for intervals so <c>seconds</c> always fits DATEADD's <c>int</c> (about 54 years).</summary>
     private static readonly TimeSpan MaxInterval = TimeSpan.FromDays(20000);
@@ -506,7 +506,8 @@ internal sealed class SqlServerOutboxStore : IOutboxStore, IOutboxBatchStore, IO
             return Task.FromResult<IReadOnlyList<OutboxMessageDetails>>([]);
         }
 
-        var text = _sql.GetQuery(query.Status is not null, query.MessageType is not null, query.CreatedAfter is not null, query.CreatedBefore is not null);
+        var text = _sql.GetQuery(
+            query.Status is not null, query.MessageType is not null, query.CreatedAfter is not null, query.CreatedBefore is not null, query.Destination is not null);
 
         return _connections.ExecuteAsync<IReadOnlyList<OutboxMessageDetails>>(
             async (connection, ct) =>
@@ -533,6 +534,11 @@ internal sealed class SqlServerOutboxStore : IOutboxStore, IOutboxBatchStore, IO
                     if (query.CreatedBefore is { } before)
                     {
                         AddDateTime(parameters, "@created_before", before.UtcDateTime, scale: 7);
+                    }
+
+                    if (query.Destination is { } destination)
+                    {
+                        Add(parameters, "@destination", SqlDbType.NVarChar, OutboxLimits.MaxDestinationLength, destination);
                     }
 
                     Add(parameters, "@skip", SqlDbType.Int, 0, query.Skip);
@@ -578,6 +584,34 @@ internal sealed class SqlServerOutboxStore : IOutboxStore, IOutboxBatchStore, IO
                             OldestDueAge = reader.IsDBNull(4) ? null : TimeSpan.FromMilliseconds(Math.Max(0, reader.GetInt64(4))),
                         };
                     }
+                }
+            },
+            cancellationToken);
+
+    public Task<IReadOnlyList<OutboxDestinationBacklog>> GetDestinationBacklogAsync(int maxDestinations, CancellationToken cancellationToken) =>
+        _connections.ExecuteAsync<IReadOnlyList<OutboxDestinationBacklog>>(
+            async (connection, ct) =>
+            {
+                var command = _connections.CreateCommand(connection, _sql.DestinationBacklog);
+                await using (command.ConfigureAwait(false))
+                {
+                    Add(command.Parameters, "@max_destinations", SqlDbType.Int, 0, maxDestinations);
+                    var result = new List<OutboxDestinationBacklog>();
+                    var reader = await command.ExecuteReaderAsync(ct).ConfigureAwait(false);
+                    await using (reader.ConfigureAwait(false))
+                    {
+                        while (await reader.ReadAsync(ct).ConfigureAwait(false))
+                        {
+                            result.Add(new OutboxDestinationBacklog
+                            {
+                                Destination = reader.IsDBNull(0) ? null : reader.GetString(0),
+                                Due = reader.GetInt64(1),
+                                OldestDueAge = TimeSpan.FromMilliseconds(Math.Max(0, reader.GetInt64(2))),
+                            });
+                        }
+                    }
+
+                    return result;
                 }
             },
             cancellationToken);

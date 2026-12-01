@@ -39,6 +39,24 @@ public interface IOutboxAdmin
     Task<OutboxStatistics> GetStatisticsAsync(CancellationToken cancellationToken = default);
 
     /// <summary>
+    /// Gets the due messages per destination (ADR 0008): for each <see cref="OutboxMessageDetails.Destination"/> with due
+    /// messages, how many there are and how long the oldest has waited. The destination whose oldest due message is oldest comes
+    /// first. "Due" has the meaning of <see cref="OutboxStatistics.OldestDueAge"/>: Pending or Processing, and claimable now by
+    /// the database clock.
+    /// </summary>
+    /// <remarks>
+    /// The query reads every due row, so its cost grows with the backlog. Messages without a destination are reported as one
+    /// entry whose <see cref="OutboxDestinationBacklog.Destination"/> is <see langword="null"/>.
+    /// </remarks>
+    /// <param name="maxDestinations">The maximum number of destinations to return (1 to 1000).</param>
+    /// <param name="cancellationToken">Cancels the query.</param>
+    /// <returns>Up to <paramref name="maxDestinations"/> entries, oldest first.</returns>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="maxDestinations"/> is out of range.</exception>
+    /// <exception cref="NotSupportedException">The implementation or its storage provider does not support it.</exception>
+    Task<IReadOnlyList<OutboxDestinationBacklog>> GetDestinationBacklogAsync(int maxDestinations = 50, CancellationToken cancellationToken = default) =>
+        throw new NotSupportedException($"{GetType().FullName} does not implement IOutboxAdmin.GetDestinationBacklogAsync.");
+
+    /// <summary>
     /// Moves a dead-lettered message back to <see cref="OutboxMessageStatus.Pending"/> with its attempt count reset, so it is
     /// delivered again. Messages in any other status are not changed.
     /// </summary>
@@ -81,6 +99,12 @@ public sealed class OutboxQuery
 
     /// <summary>Only messages created before this time.</summary>
     public DateTimeOffset? CreatedBefore { get; init; }
+
+    /// <summary>
+    /// Only messages with exactly this <see cref="OutboxMessageDetails.Destination"/> (ADR 0008). Must not be empty. Messages
+    /// without a destination are not matched.
+    /// </summary>
+    public string? Destination { get; init; }
 
     /// <summary>
     /// The number of matching messages to skip (0 to 10,000). Results are ordered by creation time, which has no dedicated index,
@@ -160,6 +184,19 @@ public sealed class OutboxMessageDetails
     /// order), or <see langword="null"/> when the message has no key. For diagnostics only.
     /// </summary>
     public long? OrderingSequence { get; init; }
+}
+
+/// <summary>The due messages of one destination (see <see cref="IOutboxAdmin.GetDestinationBacklogAsync"/>, ADR 0008).</summary>
+public sealed class OutboxDestinationBacklog
+{
+    /// <summary>The destination, or <see langword="null"/> for messages without one.</summary>
+    public string? Destination { get; init; }
+
+    /// <summary>Messages of this destination that are due now: Pending or Processing, and claimable by the database clock.</summary>
+    public required long Due { get; init; }
+
+    /// <summary>How long the oldest of them has been waiting since it became due.</summary>
+    public required TimeSpan OldestDueAge { get; init; }
 }
 
 /// <summary>Outbox counts by status.</summary>

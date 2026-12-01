@@ -72,4 +72,7 @@ internal static partial class Log
 
     [LoggerMessage(1104, LogLevel.Warning, "DbRelay ordering key cleanup is behind: it deleted the per-run maximum of {Count} idle key(s) and will run again in {Delay}.")]
     public static partial void IdleKeyCleanupBehind(ILogger logger, int count, TimeSpan delay);
+
+    [LoggerMessage(1105, LogLevel.Warning, "DbRelay: MaintenanceOptions.DestinationStatisticsEnabled is set, but the storage provider {Store} does not implement IOutboxDestinationBacklogStore. No dbrelay.destination.* gauges are reported.")]
+    public static partial void DestinationStatisticsNotSupported(ILogger logger, string store);
 }

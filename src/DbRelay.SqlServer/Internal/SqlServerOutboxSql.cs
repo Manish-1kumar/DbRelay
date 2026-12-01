@@ -116,7 +116,7 @@ internal sealed class SqlServerOutboxSql
 
     private readonly string[] _insertByRowCount = new string[MaxInsertRowsPerStatement + 1];
     private readonly string[] _keyedInsertByRowCount = new string[MaxKeyedInsertRowsPerStatement + 1];
-    private readonly string[] _queryByFilters = new string[16];
+    private readonly string[] _queryByFilters = new string[32];
     private readonly string _detailColumnsOfM;
 
     public SqlServerOutboxSql(string schema, string table)
@@ -257,6 +257,13 @@ internal sealed class SqlServerOutboxSql
             $"    (SELECT COUNT_BIG(*) FROM {t} WITH (READPAST) WHERE [status] = 3),\n" +
             $"    DATEDIFF_BIG(millisecond, (SELECT MIN([available_at]) FROM {t} WITH (READPAST) WHERE [status] IN (0, 1) AND [available_at] <= @_now), @_now);";
 
+        // ADR 0008: due messages per destination, oldest first, skipping locked rows as the statistics query does.
+        DestinationBacklog =
+            "SET NOCOUNT ON;\n" + Now +
+            "SELECT TOP (@max_destinations) [destination], COUNT_BIG(*), DATEDIFF_BIG(millisecond, MIN([available_at]), @_now)\n" +
+            $"FROM {t} WITH (READPAST) WHERE [status] IN (0, 1) AND [available_at] <= @_now\n" +
+            "GROUP BY [destination] ORDER BY MIN([available_at]);";
+
         HealthCheck = $"SELECT TOP (0) [sequence] FROM {t};";
 
         _detailColumnsOfM = string.Join(", ", DetailColumns.Select(c => $"m.[{c}]"));
@@ -331,6 +338,8 @@ internal sealed class SqlServerOutboxSql
 
     public string Statistics { get; }
 
+    public string DestinationBacklog { get; }
+
     public string HealthCheck { get; }
 
     public string CreateScript { get; }
@@ -348,9 +357,9 @@ internal sealed class SqlServerOutboxSql
     /// in that order. Sorting the full rows directly would request a memory grant sized for the <c>varbinary(max)</c> and
     /// <c>nvarchar(max)</c> columns; on SQL Server Express that grant waited on RESOURCE_SEMAPHORE for about 25 seconds.
     /// </remarks>
-    public string GetQuery(bool status, bool messageType, bool createdAfter, bool createdBefore)
+    public string GetQuery(bool status, bool messageType, bool createdAfter, bool createdBefore, bool destination = false)
     {
-        var key = (status ? 1 : 0) | (messageType ? 2 : 0) | (createdAfter ? 4 : 0) | (createdBefore ? 8 : 0);
+        var key = (status ? 1 : 0) | (messageType ? 2 : 0) | (createdAfter ? 4 : 0) | (createdBefore ? 8 : 0) | (destination ? 16 : 0);
         var cached = Volatile.Read(ref _queryByFilters[key]);
         if (cached is not null)
         {
@@ -376,6 +385,11 @@ internal sealed class SqlServerOutboxSql
         if (createdBefore)
         {
             conditions.Add("[created_at] < @created_before");
+        }
+
+        if (destination)
+        {
+            conditions.Add("[destination] = @destination"); // ADR 0008
         }
 
         var where = conditions.Count == 0 ? string.Empty : "\n    WHERE " + string.Join(" AND ", conditions);

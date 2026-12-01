@@ -371,8 +371,12 @@ Metrics:
 | `dbrelay.messages.processing` | gauge | `{message}` | Claimed messages* |
 | `dbrelay.messages.dead_lettered.current` | gauge | `{message}` | Messages currently dead-lettered* |
 | `dbrelay.messages.oldest_due_age` | gauge | `s` | How long the oldest due message has waited* |
+| `dbrelay.destination.due` | gauge | `{message}` | Due messages per destination, tagged `dbrelay.destination`* (opt-in, ADR 0008) |
+| `dbrelay.destination.oldest_due_age` | gauge | `s` | How long each destination's oldest due message has waited* (opt-in) |
 
-Counters and the delivery histogram carry the `dbrelay.message.type` tag. *Gauges come from a periodic statistics query
+Counters and the delivery histogram carry the `dbrelay.message.type` tag. The `dbrelay.destination.*` gauges are reported only
+with `MaintenanceOptions.DestinationStatisticsEnabled`, for up to `MaxDestinationsInStatistics` destinations, so one slow
+downstream system can't hide behind a healthy total. *Gauges come from a periodic statistics query
 (`MaintenanceOptions.StatisticsInterval`, default 1 min, `null` disables them), so scrapes never hit the database.
 
 **Health check:** **Unhealthy** (or your `failureStatus`) when the database or outbox table is unreachable. **Degraded** when
@@ -434,10 +438,11 @@ want a small dependency whose failure behaviour is documented and tested.
 | [Oracle](docs/oracle.md) | Schemas are users, function-based indexes, empty strings |
 | [MySQL and MariaDB](docs/mysql.md) | Schemas are databases, generated-column indexes, `max_allowed_packet` |
 | [Per-key ordering](docs/ordering.md) | Ordering keys: the guarantee, locks, throughput, upgrading |
+| [EF Core](docs/efcore.md) | Sharing one connection and transaction with EF Core and Dapper |
 | [Reliability](docs/reliability.md) | Every guarantee and the test that proves it |
 | [Troubleshooting](docs/troubleshooting.md) | Stuck messages, lost leases, dead letters, health states, requeue |
 | [Migrating from a hand-rolled outbox](docs/migrating-from-hand-rolled-outbox.md) | The classic bugs and how DbRelay handles them |
-| [Samples](samples/README.md) | Three runnable samples and their recorded output |
+| [Samples](samples/README.md) | Four runnable samples and their recorded output |
 
 ## Roadmap
 

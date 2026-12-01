@@ -24,6 +24,7 @@ internal sealed class OutboxMaintenanceService : BackgroundService
     private readonly ILogger<OutboxMaintenanceService> _logger;
     private readonly MaintenanceOptions _options;
     private readonly bool _dispatcherRegistered;
+    private bool _destinationStatisticsWarned;
 
     public OutboxMaintenanceService(
         IOutboxStore store,
@@ -179,6 +180,20 @@ internal sealed class OutboxMaintenanceService : BackgroundService
         try
         {
             _metrics.UpdateStatistics(await _store.GetStatisticsAsync(stoppingToken).ConfigureAwait(false));
+            if (_options.DestinationStatisticsEnabled)
+            {
+                // ADR 0008: due messages per destination, capped to bound the number of metric series.
+                if (_store is IOutboxDestinationBacklogStore backlogStore)
+                {
+                    _metrics.UpdateDestinationBacklog(
+                        await backlogStore.GetDestinationBacklogAsync(_options.MaxDestinationsInStatistics, stoppingToken).ConfigureAwait(false));
+                }
+                else if (!_destinationStatisticsWarned)
+                {
+                    _destinationStatisticsWarned = true;
+                    Log.DestinationStatisticsNotSupported(_logger, _store.GetType().FullName ?? _store.GetType().Name);
+                }
+            }
         }
         catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
         {

@@ -62,6 +62,7 @@ message is not delivered until every earlier message with its key has been deliv
 | `transaction: null` auto-commits on the caller's connection | Conformance `Enqueue_without_transaction_autocommits_on_caller_connection` |
 | A data source you supply is never disposed; one DbRelay built is disposed with the container | PG provider `Caller_owned_data_source_is_not_disposed_with_the_service_provider`, `Owned_data_source_is_disposed_with_the_service_provider` |
 | Factory connections are opened by DbRelay; already-open ones are refused | SQL provider `Connection_factory_connections_are_opened_by_DbRelay_and_open_ones_are_refused` |
+| EF Core, Dapper and DbRelay share one connection and transaction, in either direction: all three writes commit together, or none of them is stored ([efcore.md](efcore.md)) | Integration `EntityFrameworkCoreTests.EF_Core_joins_the_application_transaction_that_Dapper_and_DbRelay_use`, `Dapper_and_DbRelay_join_a_transaction_that_EF_Core_started` (PostgreSQL, EF Core 10, net10.0 and later) |
 
 ### No transaction during delivery (invariant 3)
 
@@ -88,6 +89,7 @@ message is not delivered until every earlier message with its key has been deliv
 |---|---|
 | A message whose worker process is killed mid-delivery stays Processing, is redelivered once the lease expires on the database clock (attempt 2) and ends Delivered | Integration `CrashRecoveryTests.Killed_worker_process_message_is_redelivered_after_lease_expiry` |
 | A message that kills its worker every time ends DeadLettered after `MaxAttempts`, and the final claim does not call the handler | Integration `CrashRecoveryTests.Message_that_kills_its_worker_every_time_ends_dead_lettered_after_MaxAttempts`; Unit `DispatcherTests.Crash_looping_messages_are_dead_lettered_without_delivery` |
+| **The application-level result (issue #10):** a consumer commits its effect and its process dies before the acknowledgement. The message is delivered again with the same ID, and an idempotent consumer, which records the ID in the same transaction as its effect, applies the effect once | Integration `CrashRecoveryTests.An_effect_committed_before_a_crash_is_applied_once_when_the_message_is_redelivered`; soak invariant "Effects: each delivered message's effect was applied exactly once"; sample `samples/IdempotentConsumer.Sample` |
 | Expired leases are reclaimed; claims count the attempt | Conformance `Claim_reclaims_messages_whose_lease_expired`, `Claim_marks_messages_processing_and_counts_the_attempt` |
 | Scheduled messages are not claimed early | Conformance `Claim_skips_messages_scheduled_in_the_future` |
 | Retry delays are applied by the database clock, inside `[d/2, d]`, and the next claim never happens before `available_at` | Integration `RetryScheduleTests.Fails_twice_then_succeeds_with_gaps_inside_the_jitter_bounds` |
@@ -201,6 +203,11 @@ Be precise about what is proven and what is only structural:
 ## Operational consequences
 
 - **Idempotent consumers are mandatory.** Deduplicate on `OutboxMessage.Id`.
+  - When the effect is a database write, record the ID **in the same transaction as the effect**, behind a unique key, and
+    skip the effect when the ID is already there.
+  - A separate check before the work races with concurrent duplicates. A record written in another transaction is lost, or
+    leads to a double effect, when the process crashes between the two writes.
+  - [`samples/IdempotentConsumer.Sample`](../samples/IdempotentConsumer.Sample) shows the pattern.
 - **Handlers must honour their cancellation token.** A handler that outlives `LeaseDuration` creates duplicates.
 - **Keep secrets out of error text.** Exception messages and reasons are stored in `last_error` and logged (K11). For example,
   `FormatException` messages can contain the offending input value.

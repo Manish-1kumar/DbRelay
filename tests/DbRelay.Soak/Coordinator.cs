@@ -342,6 +342,8 @@ public static class Coordinator
         var deliveredWithoutSink = await Count($"SELECT COUNT(*) FROM {outbox} m WHERE m.status = 2 AND NOT EXISTS (SELECT 1 FROM {sink} s WHERE s.message_id = m.id)");
         var sinkRows = await Count($"SELECT COUNT(*) FROM {sink}");
         var sinkDistinct = await Count($"SELECT COUNT(DISTINCT message_id) FROM {sink}");
+        var effects = await Count($"SELECT COUNT(*) FROM {db.T("effects")}");
+        var effectsApplied = await Count($"SELECT applied FROM {db.T("effect_total")} WHERE id = 1");
         var sunkButNotDelivered = await Count($"SELECT COUNT(DISTINCT s.message_id) FROM {sink} s JOIN {outbox} m ON m.id = s.message_id WHERE m.status <> 2");
         var poisonSunk = await Count($"SELECT COUNT(DISTINCT s.message_id) FROM {sink} s JOIN {orders} o ON o.message_id = s.message_id WHERE o.poison = {db.P("yes")}", new { yes });
 
@@ -397,6 +399,8 @@ public static class Coordinator
             ("Every Delivered row reached the external system (sink)", deliveredWithoutSink == 0, $"{deliveredWithoutSink} rows"),
             ("Ordering: each key's sequence is gap-free from 1", keysWithGaps == 0, $"{keysWithGaps} keys with gaps; {keyedStored:N0} keyed messages in {keyedSeqs.Select(r => r.Key).Distinct(StringComparer.Ordinal).Count()} keys"),
             ("Ordering: per key, first deliveries reached the sink in sequence order", outOfOrder == 0, $"{outOfOrder} out of order among {keyed.Count:N0} delivered keyed messages"),
+            ("Effects: each delivered message's effect was applied exactly once (idempotent consumer, issue #10)", effects == sinkDistinct && effectsApplied == effects,
+                $"{effectsApplied:N0} effects for {sinkDistinct:N0} delivered messages, from {sinkRows:N0} deliveries ({sinkRows - sinkDistinct:N0} duplicates absorbed)"),
         };
         var passed = checks.All(x => x.Passed);
         var duplicates = sinkRows - sinkDistinct;
@@ -414,7 +418,7 @@ public static class Coordinator
         L($"| Worker processes | {workerCount} (w0 is never killed and is the memory-trend probe) |");
         L($"| Target rate | ~{rate} msg/s, with a 10x burst for 20 s every 5 min |");
         L("| Dispatcher | BatchSize 50, MaxConcurrency 8, lease 10 s, timeout 3 s, MaxAttempts 8, batched acknowledgements on |");
-        L("| Handler | 1-30 ms latency; 5% Retry, 2% throws; 2% of messages are poison and dead-lettered; success writes to a sink table before acknowledging |");
+        L("| Handler | 1-30 ms latency; 5% Retry, 2% throws; 2% of messages are poison and dead-lettered; success writes a sink row and applies an idempotent effect, in one transaction, before acknowledging |");
         L("| Producer | 1-5 messages per transaction; 20% of transactions rolled back |");
         L();
         L("## Load and chaos");

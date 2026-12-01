@@ -181,6 +181,11 @@ internal sealed partial class MySqlOutboxSql
                 (SELECT TIMESTAMPDIFF(MICROSECOND, MIN(claim_at), {Now}) FROM {table} WHERE claim_at <= {Now})
             """;
 
+        // ADR 0008: due messages per destination, oldest first, through claim_at (the generated claim column).
+        DestinationBacklog =
+            $"SELECT destination, COUNT(*), TIMESTAMPDIFF(MICROSECOND, MIN(claim_at), {Now}) FROM {table} " +
+            $"WHERE claim_at <= {Now} GROUP BY destination ORDER BY MIN(claim_at) LIMIT @max_destinations";
+
         Requeue =
             $"UPDATE {table} SET status = 0, available_at = {Now}, attempt_count = 0, dead_lettered_at = NULL, lock_token = NULL " +
             "WHERE id = UNHEX(@id) AND status = 3";
@@ -267,6 +272,8 @@ internal sealed partial class MySqlOutboxSql
     public string SelectById { get; }
 
     public string Statistics { get; }
+
+    public string DestinationBacklog { get; }
 
     public string Requeue { get; }
 
@@ -429,7 +436,7 @@ internal sealed partial class MySqlOutboxSql
     /// The admin page query: the narrow keys are filtered, sorted and paged first, then the page's full rows are fetched by primary
     /// key (as the other providers do, CR-21).
     /// </summary>
-    public string GetQuery(bool byStatus, bool byType, bool createdAfter, bool createdBefore)
+    public string GetQuery(bool byStatus, bool byType, bool createdAfter, bool createdBefore, bool byDestination = false)
     {
         var keys = new StringBuilder($"SELECT id, created_at FROM {Table}");
         var separator = " WHERE ";
@@ -446,6 +453,7 @@ internal sealed partial class MySqlOutboxSql
         Filter(byType, "message_type = @message_type");
         Filter(createdAfter, "created_at >= @created_after");
         Filter(createdBefore, "created_at < @created_before");
+        Filter(byDestination, "destination = @destination"); // ADR 0008
         keys.Append(" ORDER BY created_at, id LIMIT @take OFFSET @skip");
 
         var columns = string.Join(", ", DetailColumns.Select(c => c.StartsWith("HEX(", StringComparison.Ordinal) ? "HEX(m.id)" : "m." + c));

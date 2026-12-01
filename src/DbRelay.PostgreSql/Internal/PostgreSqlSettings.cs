@@ -235,6 +235,14 @@ internal sealed class PostgreSqlSettings
                  FROM {table} WHERE status IN (0, 1) AND available_at <= now())
             """;
 
+        // ADR 0008: due messages per destination, oldest first. Reads the due part of the claim index (status IN (0, 1)).
+        DestinationBacklogSql =
+            $"""
+            SELECT destination, count(*), EXTRACT(EPOCH FROM now() - min(available_at))::double precision
+            FROM {table} WHERE status IN (0, 1) AND available_at <= now()
+            GROUP BY destination ORDER BY min(available_at) LIMIT $1
+            """;
+
         RequeueSql =
             $"UPDATE {table} SET status = 0, available_at = now(), attempt_count = 0, dead_lettered_at = NULL, lock_token = NULL " +
             "WHERE id = $1 AND status = 3";
@@ -279,6 +287,8 @@ internal sealed class PostgreSqlSettings
     public string SelectIdleKeysSql { get; }
 
     public string DeleteLockedIdleKeysSql { get; }
+
+    public string DestinationBacklogSql { get; }
 
     public string ClaimSql { get; }
 

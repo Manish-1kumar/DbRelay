@@ -51,6 +51,10 @@ The 2026-11-29 runs use the 0.4.0 per-key ordering code (ADR 0007). About half o
 keys, and they check two more invariants: each key's sequence is gap-free, and each key's first deliveries reached the sink in
 sequence order.
 
+From 2026-12-01 the soak also checks a twelfth invariant (issue #10). The handler is an idempotent consumer: in one
+transaction it writes its sink row, records the message ID and applies its effect (a counter) only for a new ID. The invariant
+is that the effects equal the distinct delivered messages, however many duplicate deliveries there were.
+
 After the pre-release review fixes (KO-01 to KO-13, commit `fa66048`), a 20-minute soak on each of the five databases passed
 11/11 on 2026-12-01. Each run committed 2,426 to 2,645 messages, with 17 to 22 hard kills, and had 0 lost, 0 out of order and 0
 unexpected errors. The GitHub Actions runs are 46556859271 (PostgreSQL), 46556863936 (SQL Server), 46556868781 (Oracle),
