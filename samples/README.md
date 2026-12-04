@@ -6,6 +6,7 @@ repository README and in `docs/` are copied from these files (look for `// snipp
 | Sample | Kind | Database | Shows |
 |---|---|---|---|
 | [`PostgreSql.Sample`](PostgreSql.Sample) | ASP.NET Core minimal API | PostgreSQL | `POST /orders` writes an order with Dapper and enqueues `OrderCreated` in the same `NpgsqlTransaction`; logging handler; health check; `GET /outbox/stats` and `GET /outbox/messages/{id}` via `IOutboxAdmin` |
+| [`EfCore.Sample`](EfCore.Sample) | ASP.NET Core minimal API | PostgreSQL | EF Core and DbRelay in one transaction: `POST /orders` saves an order with EF Core and enqueues `OrderPlaced` in the transaction EF Core began (`GetDbTransaction()`); `GET /orders/{id}` reads it back with EF Core; logging handler. See [docs/efcore.md](../docs/efcore.md) |
 | [`SqlServer.Sample`](SqlServer.Sample) | Worker Service | SQL Server | Enqueue inside a `SqlTransaction` with Dapper; typed deserialization in the handler; explicit retry configuration; `DisableDispatcher()` as the enqueue-only alternative |
 | [`IdempotentConsumer.Sample`](IdempotentConsumer.Sample) | Worker Service | PostgreSQL | An idempotent consumer: the handler records `OutboxMessage.Id` and writes its invoice in one transaction, so a redelivered message has no second effect. One lost acknowledgement is simulated: 3 orders, 4 deliveries, 3 invoices |
 | [`CustomHandler.Sample`](CustomHandler.Sample) | ASP.NET Core host | PostgreSQL | A webhook `IMessageDeliveryHandler` using `IHttpClientFactory`: 2xx is Delivered, 408/429/503 is Retry with `Retry-After`, other 4xx is DeadLetter, and the message ID is sent as `Idempotency-Key`. Includes an in-process webhook receiver |
@@ -27,6 +28,19 @@ Invoke-RestMethod -Method Post http://localhost:5070/orders -ContentType applica
 Invoke-RestMethod http://localhost:5070/outbox/stats
 Invoke-WebRequest http://localhost:5070/health
 ```
+
+```powershell
+# EF Core sample (listens on http://localhost:5090)
+$env:ConnectionStrings__Outbox = "Host=localhost;Username=postgres;Password=postgres;Database=postgres"
+dotnet run --project samples/EfCore.Sample -c Release
+
+# in another terminal: place an order, then read the order and its message back
+$r = Invoke-RestMethod -Method Post http://localhost:5090/orders -ContentType application/json -Body '{"customer":"Ada","total":42.50}'
+Invoke-RestMethod "http://localhost:5090/orders/$($r.orderId)"
+Invoke-RestMethod "http://localhost:5090/outbox/messages/$($r.messageId)"
+```
+
+The EF Core sample creates the schema `efcore_sample`, with its orders table and the outbox.
 
 ```powershell
 # SQL Server sample: places 3 orders (Producer:Orders) and delivers them
@@ -85,6 +99,28 @@ GET /outbox/stats
 {"pending":0,"processing":0,"delivered":3,"deadLettered":0,"oldestDueAge":null}
 GET /health
 200 Healthy
+```
+
+`EfCore.Sample` after two `POST /orders` calls, recorded on 2026-12-04 against PostgreSQL 17.5:
+
+```text
+info: DbRelay.Dispatching.OutboxDispatcher[1000]
+      DbRelay dispatcher <machine>:12788:89d25888f49d49f6b583a237461ff3eb started (batch size 100, max concurrency 8, lease 00:02:00).
+info: Microsoft.Hosting.Lifetime[14]
+      Now listening on: http://localhost:5090
+info: EfCore.Sample.LoggingDeliveryHandler[0]
+      Delivering message 01a241c0-1a0c-7a40-860f-0d23205e940d (orders.placed), attempt 1, 83 payload bytes
+info: EfCore.Sample.LoggingDeliveryHandler[0]
+      Delivering message 01a241c0-1904-7365-8e6a-801fde170bf2 (orders.placed), attempt 1, 81 payload bytes
+```
+
+```text
+POST /orders {"customer":"Ada","total":42.50}
+{"orderId":"f9d8274b-b61a-4435-8307-5fbc9442e9e8","messageId":"01a241c0-1904-7365-8e6a-801fde170bf2"}
+GET /orders/f9d8274b-b61a-4435-8307-5fbc9442e9e8
+{"id":"f9d8274b-b61a-4435-8307-5fbc9442e9e8","customer":"Ada","total":42.50}
+GET /outbox/messages/01a241c0-1904-7365-8e6a-801fde170bf2
+{"id":"01a241c0-1904-7365-8e6a-801fde170bf2","messageType":"orders.placed","status":"Delivered","attemptCount":1,"createdAt":"2026-12-04T15:50:38.006417+00:00","deliveredAt":"2026-12-04T15:50:38.697096+00:00","lastError":null}
 ```
 
 `SqlServer.Sample`:

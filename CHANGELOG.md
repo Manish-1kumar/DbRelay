@@ -7,6 +7,22 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+
+- **EF Core sample** (`samples/EfCore.Sample`). An ASP.NET Core minimal API in which EF Core saves an order and DbRelay
+  enqueues its message in the transaction EF Core began. See [docs/efcore.md](docs/efcore.md).
+- **EF Core tests on every database.** Besides PostgreSQL, EF Core sharing is now tested on SQL Server
+  (`Microsoft.EntityFrameworkCore.SqlServer` 10), Oracle (`Oracle.EntityFrameworkCore` 10) and MySQL/MariaDB (Pomelo, EF Core
+  9), both ways round, with a commit and a rollback. On SQL Server, a test also forces a retry inside a retrying execution
+  strategy. These are test dependencies only; the DbRelay packages still don't depend on EF Core.
+
+### Fixed
+
+- **docs/efcore.md: the retrying execution strategy example.** It called plain `SaveChangesAsync()` inside the strategy. After
+  a failed attempt, the retry would then enqueue the message again without inserting the order, so the message could commit
+  without its order. The example now saves with `acceptAllChangesOnSuccess: false` and accepts the changes after the commit.
+  The new SQL Server test fails with the old example.
+
 ## [0.4.0] - 2026-12-04
 
 The changes are listed below:
