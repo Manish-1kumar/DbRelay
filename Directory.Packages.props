@@ -48,7 +48,7 @@
     <!-- Tests and samples only (EntityFrameworkCoreTests and EfCore.Sample, net10.0 and later), never a library dependency.
          Its Npgsql dependency matches the version above. -->
     <PackageVersion Include="Npgsql.EntityFrameworkCore.PostgreSQL" Version="10.0.4" />
-    <PackageVersion Include="Microsoft.Data.SqlClient" Version="7.1.2" />
+    <PackageVersion Include="Microsoft.Data.SqlClient" Version="8.0.0" />
     <PackageVersion Include="Oracle.ManagedDataAccess.Core" Version="23.26.401" />
     <PackageVersion Include="MySqlConnector" Version="2.6.2" />
   </ItemGroup>
