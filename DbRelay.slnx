@@ -24,6 +24,7 @@
     <Project Path="samples/SqlServer.Sample/SqlServer.Sample.csproj" />
     <Project Path="samples/CustomHandler.Sample/CustomHandler.Sample.csproj" />
     <Project Path="samples/IdempotentConsumer.Sample/IdempotentConsumer.Sample.csproj" />
+    <Project Path="samples/EfCore.Sample/EfCore.Sample.csproj" />
   </Folder>
   <Folder Name="/benchmarks/">
     <Project Path="benchmarks/DbRelay.Benchmarks/DbRelay.Benchmarks.csproj" />

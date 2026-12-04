@@ -45,7 +45,8 @@
     <PackageVersion Include="Microsoft.Extensions.Logging.Abstractions" Version="$(MicrosoftExtensionsLoggingAbstractionsVersion)" />
     <PackageVersion Include="Microsoft.Extensions.Diagnostics.HealthChecks" Version="$(MicrosoftExtensionsHealthChecksVersion)" />
     <PackageVersion Include="Npgsql" Version="10.0.4" />
-    <!-- Tests only (EntityFrameworkCoreTests, net10.0 and later): its Npgsql dependency matches the version above. -->
+    <!-- Tests and samples only (EntityFrameworkCoreTests and EfCore.Sample, net10.0 and later), never a library dependency.
+         Its Npgsql dependency matches the version above. -->
     <PackageVersion Include="Npgsql.EntityFrameworkCore.PostgreSQL" Version="10.0.4" />
     <PackageVersion Include="Microsoft.Data.SqlClient" Version="7.1.2" />
     <PackageVersion Include="Oracle.ManagedDataAccess.Core" Version="23.26.401" />
@@ -64,6 +65,19 @@
     <PackageVersion Include="Testcontainers.MsSql" Version="4.17.0" />
     <PackageVersion Include="Dapper" Version="2.1.100" />
     <PackageVersion Include="BenchmarkDotNet" Version="0.15.8" />
+  </ItemGroup>
+
+  <!-- EF Core providers for the EF Core tests of each provider (docs/efcore.md). Tests only, never a library dependency. -->
+  <ItemGroup Label="EF Core test dependencies">
+    <!-- EF Core 10, net10.0 and later. It asks for Microsoft.Data.SqlClient 6.1.x; DbRelay.SqlServer's 7.1.2 wins, as it does
+         for applications, so the tests run that combination. -->
+    <PackageVersion Include="Microsoft.EntityFrameworkCore.SqlServer" Version="10.0.15" />
+    <!-- EF Core 10, net10.0 and later. It needs Oracle.ManagedDataAccess.Core 23.26.400 or later (DbRelay.Oracle uses 23.26.401). -->
+    <PackageVersion Include="Oracle.EntityFrameworkCore" Version="10.23.26400" />
+    <!-- Pomelo is the EF Core provider built on MySqlConnector, the driver DbRelay.MySql uses. Its latest release supports
+         EF Core 9 (net8.0 and later); EF Core Relational is raised to the latest 9.0 patch. -->
+    <PackageVersion Include="Pomelo.EntityFrameworkCore.MySql" Version="9.0.0" />
+    <PackageVersion Include="Microsoft.EntityFrameworkCore.Relational" Version="9.0.23" />
   </ItemGroup>
 
 </Project>

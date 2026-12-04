@@ -16,4 +16,13 @@
     <PackageReference Include="Testcontainers.MsSql" />
   </ItemGroup>
 
+  <!-- EF Core 10 requires .NET 10, so the EF Core tests are built only for net10.0 and later. -->
+  <ItemGroup Condition="'$(TargetFramework)' == 'net10.0' or '$(TargetFramework)' == 'net11.0'">
+    <PackageReference Include="Microsoft.EntityFrameworkCore.SqlServer" />
+  </ItemGroup>
+
+  <ItemGroup Condition="'$(TargetFramework)' != 'net10.0' and '$(TargetFramework)' != 'net11.0'">
+    <Compile Remove="SqlServerEntityFrameworkCoreTests.cs" />
+  </ItemGroup>
+
 </Project>

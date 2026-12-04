@@ -442,7 +442,7 @@ want a small dependency whose failure behaviour is documented and tested.
 | [Reliability](docs/reliability.md) | Every guarantee and the test that proves it |
 | [Troubleshooting](docs/troubleshooting.md) | Stuck messages, lost leases, dead letters, health states, requeue |
 | [Migrating from a hand-rolled outbox](docs/migrating-from-hand-rolled-outbox.md) | The classic bugs and how DbRelay handles them |
-| [Samples](samples/README.md) | Four runnable samples and their recorded output |
+| [Samples](samples/README.md) | Five runnable samples and their recorded output |
 
 ## Roadmap
 
