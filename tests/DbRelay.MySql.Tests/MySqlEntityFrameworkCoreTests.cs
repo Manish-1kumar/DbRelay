@@ -1,9 +1,11 @@
+using System.Collections.Concurrent;
 using System.Data;
 using System.Data.Common;
 using Dapper;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Storage;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
 using MySqlConnector;
 
 namespace DbRelay.MySql.Tests;
@@ -95,17 +97,80 @@ public sealed class MySqlEntityFrameworkCoreTests(MySqlFixture fixture) : IAsync
         await AssertAllOrNothingAsync(admin, connectionString, orderId, messageId, commit);
     }
 
+    [Fact]
+    public async Task With_the_settings_Pomelo_requires_the_dispatcher_delivers_a_message_EF_Core_committed()
+    {
+        RequireDatabase();
+        var (outbox, _, connectionString) = await CreateAsync();
+
+        // The application's own open connection, joined by Pomelo: the case that needs the settings in the connection string.
+        Guid messageId;
+        await using (var connection = new MySqlConnection(connectionString))
+        {
+            await connection.OpenAsync(Ct);
+            await using var transaction = await connection.BeginTransactionAsync(Ct);
+            await using var db = new OrdersContext(new DbContextOptionsBuilder<OrdersContext>()
+                .UseMySql(connection, ServerVersion.AutoDetect(connection)).Options);
+            await db.Database.UseTransactionAsync(transaction, Ct);
+            (_, messageId) = await WriteAllThreeAsync(db, connection, transaction, outbox);
+            await transaction.CommitAsync(Ct);
+        }
+
+        // DbRelay's dispatcher, on the same connection string, claims, delivers and acknowledges the message.
+        var delivered = new ConcurrentDictionary<Guid, int>();
+        var builder = Host.CreateApplicationBuilder(new HostApplicationBuilderSettings { DisableDefaults = true, Args = [] });
+        builder.Services.AddDbRelay(relay =>
+        {
+            relay.UseMySql(connectionString);
+            relay.UseDeliveryHandler((message, ct) =>
+            {
+                delivered.AddOrUpdate(message.Id, 1, (_, n) => n + 1);
+                return Task.FromResult(DeliveryResult.Delivered());
+            });
+            relay.ConfigureDispatcher(d => d.PollingInterval = TimeSpan.FromMilliseconds(50));
+            relay.ConfigureMaintenance(m =>
+            {
+                m.CleanupEnabled = false;
+                m.StatisticsInterval = null;
+            });
+        });
+
+        using var host = builder.Build();
+        var admin = host.Services.GetRequiredService<IOutboxAdmin>();
+        await host.StartAsync(Ct);
+        var deadline = DateTime.UtcNow.AddSeconds(30);
+        while ((await admin.GetAsync(messageId, Ct))?.Status != OutboxMessageStatus.Delivered && DateTime.UtcNow < deadline)
+        {
+            await Task.Delay(100, Ct);
+        }
+
+        await host.StopAsync(Ct);
+
+        Assert.Equal(OutboxMessageStatus.Delivered, (await admin.GetAsync(messageId, Ct))?.Status);
+        Assert.True(delivered.ContainsKey(messageId), "the handler never received the message");
+    }
+
     private void RequireDatabase() => Assert.SkipWhen(fixture.SkipReason is not null, fixture.SkipReason ?? string.Empty);
 
     /// <summary>
     /// A schema (in MySQL, a database) with the outbox, created by DbRelay, and the two business tables the tests write to. Every
-    /// connection, DbRelay's included, uses that database, so no table name is qualified.
+    /// connection, DbRelay's included, uses that database and the same connection string, so no table name is qualified.
     /// </summary>
+    /// <remarks>
+    /// Pomelo requires <c>AllowUserVariables=True;UseAffectedRows=False</c>. It adds them to a connection string it is given, but
+    /// it cannot change the string of a connection that is already open, so an application that passes its own open connection
+    /// must include them (docs/efcore.md). DbRelay works with both settings, here on its own connections too.
+    /// </remarks>
     private async Task<(IOutbox Outbox, IOutboxAdmin Admin, string ConnectionString)> CreateAsync()
     {
         var schema = MySqlTestHelpers.NewSchemaName();
         await MySqlTestHelpers.CreateSchemaAsync(fixture, schema);
-        var connectionString = new MySqlConnectionStringBuilder(fixture.ConnectionString) { Database = schema }.ConnectionString;
+        var connectionString = new MySqlConnectionStringBuilder(fixture.ConnectionString)
+        {
+            Database = schema,
+            AllowUserVariables = true,
+            UseAffectedRows = false,
+        }.ConnectionString;
 
         var services = new ServiceCollection();
         services.AddLogging();

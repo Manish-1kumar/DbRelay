@@ -88,7 +88,8 @@ relay.UseSqlServer(connectionString);
 options.UseOracle(connectionString);
 relay.UseOracle(connectionString);
 
-// MySQL or MariaDB (Pomelo)
+// MySQL or MariaDB (Pomelo). To pass Pomelo a connection you open yourself, put
+// "AllowUserVariables=True;UseAffectedRows=False" in its connection string (see below).
 options.UseMySql(connectionString, ServerVersion.AutoDetect(connectionString));
 relay.UseMySql(connectionString); // or relay.UseMariaDb(connectionString)
 ```
@@ -96,6 +97,12 @@ relay.UseMySql(connectionString); // or relay.UseMariaDb(connectionString)
 - **MySQL and MariaDB: use Pomelo.** It is built on MySqlConnector, the driver DbRelay uses. Oracle's
   `MySql.EntityFrameworkCore` is built on MySql.Data, whose connection DbRelay rejects. Pomelo's latest release supports
   EF Core 9, which runs on .NET 8 and later.
+  - **Pomelo requires `AllowUserVariables=True;UseAffectedRows=False`** in the connection string. It adds them itself when it
+    opens the connection, so the "EF Core starts the transaction" way needs nothing extra.
+  - When you pass Pomelo a connection you have already opened, it cannot change that connection's string. Pomelo then throws
+    `InvalidOperationException`, so add both settings to your connection string yourself.
+  - DbRelay works with both settings. Use the same connection string for `UseMySql`. The MySQL tests run DbRelay's enqueue
+    and its dispatcher with them.
 - **SQL Server:** EF Core 10 asks for Microsoft.Data.SqlClient 6.1 or later. `DbRelay.SqlServer` brings 7.1.2, so your app
   runs 7.1.2, and so do the tests.
 - The tests run in CI against every database version in the matrix: PostgreSQL 15 to 18, SQL Server 2019, 2022 and 2025,
