@@ -1,7 +1,7 @@
 # MySQL and MariaDB guide
 
 ```shell
-dotnet add package DbRelay.MySql --version 0.4.0
+dotnet add package DbRelay.MySql --version 0.4.1
 ```
 
 The design is in [ADR 0006](decisions/0006-mysql-provider.md).
@@ -48,7 +48,7 @@ connection each time; DbRelay opens and disposes it.
 the registration to name your database:
 
 ```shell
-dotnet add package DbRelay.MariaDb --version 0.4.0
+dotnet add package DbRelay.MariaDb --version 0.4.1
 ```
 
 ```csharp

@@ -11,10 +11,10 @@
     <!--
       Packages already on nuget.org are compared with their last release, so `dotnet pack` fails on an unintended breaking
       change. Pre-1.0 an intended break is allowed: suppress that diagnostic deliberately and record it in the CHANGELOG.
-      The baseline is the last published release (0.3.0, review KO-10). DbRelay.MariaDb is first published in 0.4.0, so it has
-      no baseline yet.
+      The baseline is the last published release (0.4.0; review KO-10). Every package, DbRelay.MariaDb included, was published
+      in 0.4.0.
     -->
-    <PackageValidationBaselineVersion Condition="'$(MSBuildProjectName)' != 'DbRelay.MariaDb'">0.3.0</PackageValidationBaselineVersion>
+    <PackageValidationBaselineVersion>0.4.0</PackageValidationBaselineVersion>
 
     <!-- Package metadata -->
     <Authors>DbRelay contributors</Authors>

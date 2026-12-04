@@ -7,6 +7,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.4.1] - 2026-12-05
+
+EF Core on every database: a runnable sample, tests on PostgreSQL, SQL Server, Oracle, MySQL and MariaDB, and two fixes to
+the EF Core guide. **The library code is unchanged from 0.4.0**, so there is nothing to migrate and no schema change. Package
+validation against 0.4.0 passes for every package.
+
 ### Added
 
 - **EF Core sample** (`samples/EfCore.Sample`). An ASP.NET Core minimal API in which EF Core saves an order and DbRelay
@@ -22,6 +28,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   a failed attempt, the retry would then enqueue the message again without inserting the order, so the message could commit
   without its order. The example now saves with `acceptAllChangesOnSuccess: false` and accepts the changes after the commit.
   The new SQL Server test fails with the old example.
+- **docs/efcore.md: Pomelo's connection string settings.** Pomelo requires `AllowUserVariables=True;UseAffectedRows=False`.
+  It adds them to a connection it opens itself, but it throws on a connection the application has already opened. The guide
+  now says to add both settings in that case. DbRelay works with them; the MySQL tests run its enqueue and its dispatcher
+  with them.
+
+### Changed
+
+- **Package validation** now compares every package with 0.4.0, `DbRelay.MariaDb` included. Before, the baseline was 0.3.0,
+  and `DbRelay.MariaDb` had none.
 
 ## [0.4.0] - 2026-12-04
 
@@ -244,7 +259,8 @@ First release.
 
 See [KNOWN_ISSUES.md](KNOWN_ISSUES.md) and the Limitations section of the [README](README.md#limitations).
 
-[Unreleased]: https://github.com/Manish-1kumar/DbRelay/compare/v0.4.0...HEAD
+[Unreleased]: https://github.com/Manish-1kumar/DbRelay/compare/v0.4.1...HEAD
+[0.4.1]: https://github.com/Manish-1kumar/DbRelay/compare/v0.4.0...v0.4.1
 [0.4.0]: https://github.com/Manish-1kumar/DbRelay/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/Manish-1kumar/DbRelay/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/Manish-1kumar/DbRelay/compare/v0.1.0...v0.2.0

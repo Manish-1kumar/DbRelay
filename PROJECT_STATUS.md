@@ -1,9 +1,11 @@
 # Project Status
 
-_Last updated: 2026-12-04_
+_Last updated: 2026-12-05_
 
-**Phase:** **0.4.0** (2026-12-04): per-key ordering (ADR 0007), the destination backlog (ADR 0008), idempotent consumers end
-to end, the EF Core guide and the `DbRelay.MariaDb` package. 0.3.0 (2026-11-27) added `DbRelay.Oracle` and `DbRelay.MySql`;
+**Phase:** **0.4.1** (2026-12-05): EF Core on every database (a runnable sample, tests on all five databases, two fixes
+to the EF Core guide); the library code is unchanged from 0.4.0. 0.4.0 (2026-12-04) added per-key ordering (ADR 0007), the
+destination backlog (ADR 0008), idempotent consumers end to end, the EF Core guide and the `DbRelay.MariaDb` package.
+0.3.0 (2026-11-27) added `DbRelay.Oracle` and `DbRelay.MySql`;
 0.1.0 and 0.2.0 were released on 2026-11-26. Public at https://github.com/Manish-1kumar/DbRelay (since 2026-11-22; private
 vulnerability reporting enabled). Open owner items are in RELEASE_CHECKLIST.md.
 

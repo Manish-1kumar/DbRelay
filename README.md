@@ -41,7 +41,7 @@ Core integration. It does not make delivery exactly-once: it delivers **at least
 **1. Add the provider package.** It brings in `DbRelay` and `DbRelay.Abstractions`.
 
 ```shell
-dotnet add package DbRelay.PostgreSql --version 0.4.0
+dotnet add package DbRelay.PostgreSql --version 0.4.1
 ```
 
 **2. Register DbRelay, a delivery handler and the health check** (from [`samples/PostgreSql.Sample/Program.cs`](samples/PostgreSql.Sample/Program.cs)):
@@ -122,7 +122,7 @@ Run it with `dotnet run --project samples/PostgreSql.Sample` and `POST /orders`.
 ## SQL Server
 
 ```shell
-dotnet add package DbRelay.SqlServer --version 0.4.0
+dotnet add package DbRelay.SqlServer --version 0.4.1
 ```
 
 The same API, with `UseSqlServer` and a `SqlTransaction` (from [`samples/SqlServer.Sample`](samples/SqlServer.Sample)):
@@ -171,9 +171,9 @@ The same API again, with the provider's own connection and transaction types:
 
 | Database | Package | Registration | Guide |
 |---|---|---|---|
-| Oracle 19c+ | `dotnet add package DbRelay.Oracle --version 0.4.0` | `relay.UseOracle(connectionString)` | [docs/oracle.md](docs/oracle.md) |
-| MySQL 8.0+, MariaDB 10.11+ | `dotnet add package DbRelay.MySql --version 0.4.0` | `relay.UseMySql(connectionString)` | [docs/mysql.md](docs/mysql.md) |
-| MariaDB 10.11+ | `dotnet add package DbRelay.MariaDb --version 0.4.0` | `relay.UseMariaDb(connectionString)` | [docs/mysql.md](docs/mysql.md#mariadb) |
+| Oracle 19c+ | `dotnet add package DbRelay.Oracle --version 0.4.1` | `relay.UseOracle(connectionString)` | [docs/oracle.md](docs/oracle.md) |
+| MySQL 8.0+, MariaDB 10.11+ | `dotnet add package DbRelay.MySql --version 0.4.1` | `relay.UseMySql(connectionString)` | [docs/mysql.md](docs/mysql.md) |
+| MariaDB 10.11+ | `dotnet add package DbRelay.MariaDb --version 0.4.1` | `relay.UseMariaDb(connectionString)` | [docs/mysql.md](docs/mysql.md#mariadb) |
 
 Read the provider guide first: on Oracle a schema is a user, on MySQL a schema is a database, and DbRelay never creates either.
 
