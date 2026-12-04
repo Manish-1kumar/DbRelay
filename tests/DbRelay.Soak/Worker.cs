@@ -47,7 +47,18 @@ public static class Worker
 
                 await using (var connection = await db.OpenAsync(appName, ct))
                 {
-                    await connection.ExecuteAsync(db.InsertSinkSql, new { Id = db.Id(message.Id), message.Attempt, Worker = workerName });
+                    // An idempotent consumer (issue #10). The sink records every delivery, duplicates included. In the same transaction
+                    // the handler records the message ID and applies its effect only for a new ID, so the effect happens once even
+                    // when the message is delivered again after a crash between this commit and the acknowledgement.
+                    await using var transaction = await connection.BeginTransactionAsync(ct);
+                    var id = db.Id(message.Id);
+                    await connection.ExecuteAsync(db.InsertSinkSql, new { Id = id, message.Attempt, Worker = workerName }, transaction);
+                    if (await connection.ExecuteAsync(db.RecordEffectSql, new { Id = id }, transaction) == 1)
+                    {
+                        await connection.ExecuteAsync(db.ApplyEffectSql, transaction: transaction);
+                    }
+
+                    await transaction.CommitAsync(ct);
                 }
 
                 return DeliveryResult.Delivered();

@@ -86,6 +86,9 @@ outcome, typically because the worker crashed), the message is dead-lettered **w
 | `CleanupBatchSize` | 1000 | 1 to 10,000 | Rows per delete statement. Each run deletes at most 100 batches. If a run stops at that cap, the next run starts after 1 s instead of a full `CleanupInterval`, and event 1102 ("cleanup is behind") is logged. |
 | `StatisticsInterval` | 1 min | 1 s to 1 day, or `null` | How often statistics are queried for the `dbrelay.messages.*` gauges. `null` disables the query and the gauges. The query runs only on instances that run the dispatcher; enqueue-only instances skip it. The pending, processing and dead-letter counts use the partial indexes. The exact Delivered count is an index-only scan proportional to retained delivered rows: on PostgreSQL about 0.2–0.3 s per 2M retained rows, measured on a laptop. |
 
+| `DestinationStatisticsEnabled` | `false` | | Also reads the due messages per destination at every statistics refresh, for the `dbrelay.destination.due` and `dbrelay.destination.oldest_due_age` gauges, tagged `dbrelay.destination` (ADR 0008). Needs `StatisticsInterval`. The query reads every due row through the claim index, so its cost grows with the backlog. |
+| `MaxDestinationsInStatistics` | 50 | 1 to 1000 | The destinations reported per refresh: the ones whose oldest due message is oldest. It caps the number of metric series, because destinations are free-form text. |
+
 Maintenance runs in every application that calls `AddDbRelay`, including those with `DisableDispatcher()`. Running it on
 several instances is safe: deletes skip rows locked by another instance.
 

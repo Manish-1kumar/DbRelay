@@ -6,6 +6,7 @@
     <Project Path="src/DbRelay.SqlServer/DbRelay.SqlServer.csproj" />
     <Project Path="src/DbRelay.Oracle/DbRelay.Oracle.csproj" />
     <Project Path="src/DbRelay.MySql/DbRelay.MySql.csproj" />
+    <Project Path="src/DbRelay.MariaDb/DbRelay.MariaDb.csproj" />
   </Folder>
   <Folder Name="/tests/">
     <Project Path="tests/DbRelay.Storage.Conformance/DbRelay.Storage.Conformance.csproj" />
@@ -22,6 +23,7 @@
     <Project Path="samples/PostgreSql.Sample/PostgreSql.Sample.csproj" />
     <Project Path="samples/SqlServer.Sample/SqlServer.Sample.csproj" />
     <Project Path="samples/CustomHandler.Sample/CustomHandler.Sample.csproj" />
+    <Project Path="samples/IdempotentConsumer.Sample/IdempotentConsumer.Sample.csproj" />
   </Folder>
   <Folder Name="/benchmarks/">
     <Project Path="benchmarks/DbRelay.Benchmarks/DbRelay.Benchmarks.csproj" />

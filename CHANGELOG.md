@@ -7,6 +7,89 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-04
+
+The changes are listed below:
+- per-key ordering on every provider;
+- a backlog view per destination;
+- an end-to-end demonstration of idempotent consumers;
+- an EF Core guide;
+- the `DbRelay.MariaDb` package.
+
+**Read the upgrade notes first:** 0.4.0 needs schema version 2. `EnsureCreatedAsync()` upgrades the schema in place.
+The public API changes are additive. 0.3.0 code compiles unchanged, and package validation against 0.3.0 passes.
+
+### Upgrade notes
+
+- **Schema version 2 is required, even without ordering keys**, because the claim statement reads the new columns.
+  - `EnsureCreatedAsync()` upgrades a version 1 schema in place. It only adds objects and keeps every row.
+  - If you apply `GetCreateScript()` with a migration tool, apply the new script before you deploy.
+  - Upgrade every dispatcher before you enqueue messages with an ordering key.
+  - **On a large or busy table, prepare the schema yourself before you deploy:** add the two columns, then build the index
+    online. The upgrade inside `EnsureCreatedAsync` can exceed its command timeout.
+  - See [docs/ordering.md](docs/ordering.md#upgrading-from-03-or-earlier).
+
+### Added
+
+- **Per-key ordering** (ADR 0007), on every provider.
+  - `EnqueueOptions.OrderingKey` delivers messages that share a key one at a time, in the order their transactions
+    committed. Different keys and unkeyed messages are still delivered in parallel.
+  - `OutboxMessage.OrderingKey`, and `OutboxMessageDetails.OrderingKey` and `OrderingSequence`.
+  - A new storage capability, `IOrderedOutboxStore`. A provider without it refuses a key with `NotSupportedException`.
+  - Schema version 2 adds two nullable columns, an ordering index and a `{table}_keys` table.
+  - The maintenance service removes idle keys after `DeliveredRetention`, in batches with catch-up. New events: 1103 (idle
+    keys deleted) and 1104 (key cleanup behind).
+  - See [docs/ordering.md](docs/ordering.md).
+- **Backlog per destination** (ADR 0008, issue #9). All of it is opt-in.
+  - `IOutboxAdmin.GetDestinationBacklogAsync(maxDestinations)` lists each destination's due messages and how long the
+    oldest has waited, oldest first. The new interface member has a default implementation, so other `IOutboxAdmin`
+    implementations keep compiling.
+  - `OutboxQuery.Destination` filters `QueryAsync` by destination.
+  - `MaintenanceOptions.DestinationStatisticsEnabled` and `MaxDestinationsInStatistics` add the gauges
+    `dbrelay.destination.due` and `dbrelay.destination.oldest_due_age`, tagged `dbrelay.destination`.
+  - A new storage capability, `IOutboxDestinationBacklogStore`, implemented by every built-in provider. New event: 1105.
+- **Idempotent consumers, shown end to end** (issue #10).
+  - A crash test commits a consumer's effect, kills the worker before the acknowledgement, and asserts that the
+    redelivered message (same ID) applies the effect once.
+  - The soak harness gains a twelfth invariant: each delivered message's effect was applied exactly once, by a
+    deduplicating consumer.
+  - A new sample, `samples/IdempotentConsumer.Sample`.
+- **EF Core guide** ([docs/efcore.md](docs/efcore.md)). EF Core, Dapper and DbRelay share one connection and transaction,
+  in either direction. Tested with EF Core 10 on PostgreSQL. DbRelay itself still doesn't depend on EF Core.
+- **`DbRelay.MariaDb` package.** `relay.UseMariaDb(...)` registers the `DbRelay.MySql` provider under MariaDB's own name. It
+  depends on `DbRelay.MySql` and adds no other code, so the behaviour and the schema are the same. `DbRelay.MySql` still
+  supports MariaDB as before. See [docs/mysql.md](docs/mysql.md#mariadb).
+
+### Changed
+
+- **Package tags.** Each provider package is tagged only with its own database. Before, every package was also tagged
+  `postgresql` and `sqlserver`.
+- **Package validation** now compares every package with 0.3.0. Before, the baseline was 0.2.0, and the Oracle and MySQL
+  packages had none.
+
+### Fixed
+
+- **PostgreSQL: `EnsureCreatedAsync` on an up-to-date schema no longer takes table locks.** Its `CREATE INDEX IF NOT EXISTS`
+  statements took their lock before checking, so every startup waited for open transactions that had written to the outbox,
+  and new writers queued behind it. This affected earlier versions too. Every index and column statement now runs inside a
+  catalog check.
+- **MySQL: an enqueue without a transaction** no longer reports a failure when it is cancelled while its own `COMMIT` is in
+  flight. Before, a caller could then retry and enqueue the same messages again with new IDs.
+
+Found by the pre-release review of the ordering work, before any release:
+- Idle-key cleanup on PostgreSQL and MySQL could delete a key whose message committed while the cleanup ran. Later
+  messages of that key would then have been delivered first. Each cleanup now checks again, with a fresh snapshot, after
+  locking the keys.
+- On SQL Server at `SNAPSHOT` isolation, a keyed enqueue could spin until its command timeout. It now fails after a few
+  tries with error 51001.
+
+### Other
+
+- **CI: Oracle runs in parallel jobs**, one per target framework, each with its own Oracle Free container. Run one after
+  another inside the build job, the suites exceeded the job's 45-minute limit.
+- **Soak runs on the 0.4.0 code.** A 5 h 20 min soak on each of PostgreSQL 17, SQL Server 2022, Oracle 23ai, MySQL 8.4 and
+  MariaDB 11.8 passed 11/11 invariants with 0 lost messages and no out-of-order first delivery for any ordering key
+  (`docs/soak/2026-11-29-*.md`). `soak.yml` now also runs PostgreSQL and SQL Server.
 - **MariaDB soak.** A 5 h 20 min soak of the 0.3.0 `DbRelay.MySql` code on MariaDB 11.8 passed 9/9 with 0 lost messages
   (`docs/soak/2026-11-28-mariadb-320min.md`). `soak-mysql.yml` takes an `image` input, so the same workflow runs MySQL or MariaDB.
 
@@ -145,7 +228,8 @@ First release.
 
 See [KNOWN_ISSUES.md](KNOWN_ISSUES.md) and the Limitations section of the [README](README.md#limitations).
 
-[Unreleased]: https://github.com/Manish-1kumar/DbRelay/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/Manish-1kumar/DbRelay/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/Manish-1kumar/DbRelay/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/Manish-1kumar/DbRelay/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/Manish-1kumar/DbRelay/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/Manish-1kumar/DbRelay/releases/tag/v0.1.0

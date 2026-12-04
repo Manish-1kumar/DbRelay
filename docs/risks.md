@@ -26,7 +26,7 @@ Severity = impact × likelihood (H/M/L).
 | T7 | **Caller misuse of transactions** (completed transaction, wrong connection, a provider type that doesn't match). | M | Eager validation with actionable exceptions. Tests for every misuse path. |
 | T8 | **Database outage** crashes or wedges the hosted service, or causes log storms. | M | Catch at the loop boundary, back off exponentially, rate-limit logs, report Degraded health, and run an interruption integration test. |
 | T9 | **Graceful shutdown** leaves leases held, delaying redelivery by up to `LeaseDuration`. | L | Release unfinished leases on stop (token-guarded). Worst case is redelivery after the lease expires. |
-| T10 | **Ordering expectations.** Users assume FIFO. | M | State clearly that there is no ordering guarantee. Per-aggregate ordering is on the roadmap. |
+| T10 | **Ordering expectations.** Users assume FIFO. | M | State clearly that there is no ordering guarantee without a key. Per-key ordering (`OrderingKey`, 0.4.0, ADR 0007) covers the per-aggregate case. |
 | T11 | **Hot-path performance** (one round trip per acknowledgement). | L | Measure in M10 first. Batch acknowledgements only if the data justifies it. |
 | T12 | **Infrastructure for tests.** Docker isn't running locally and the PostgreSQL credentials are unknown. | M | Testcontainers when Docker runs; connection strings in `DBRELAY_TEST_*` otherwise. CI on GitHub-hosted Linux runners with Docker. Skipped tests are reported as skipped. |
 | T13 | **Dependency drift.** Microsoft.Extensions 11.x and Npgsql majors force upgrades onto consumers. | L | Lowest supported versions (10.0.x) as lower bounds. Dependabot. Package validation baseline after 0.1. |

@@ -11,7 +11,7 @@ namespace DbRelay.PostgreSql.Internal;
 /// The PostgreSQL <see cref="IOutboxStore"/>. Every statement is a single, short, autocommitted command except
 /// <see cref="InsertAsync"/>, which runs on the caller's connection and transaction. All times come from the database clock.
 /// </summary>
-internal sealed class PostgreSqlOutboxStore : IOutboxStore, IOutboxBatchStore
+internal sealed class PostgreSqlOutboxStore : IOutboxStore, IOutboxBatchStore, IOrderedOutboxStore, IOutboxDestinationBacklogStore
 {
     private readonly NpgsqlDataSource _dataSource;
     private readonly PostgreSqlSettings _settings;
@@ -143,6 +143,11 @@ internal sealed class PostgreSqlOutboxStore : IOutboxStore, IOutboxBatchStore
                 AddFilter("message_type =", Text(messageType));
             }
 
+            if (query.Destination is { } destination)
+            {
+                AddFilter("destination =", Text(destination));
+            }
+
             if (query.CreatedAfter is { } createdAfter)
             {
                 AddFilter("created_at >=", Timestamp(createdAfter));
@@ -186,6 +191,31 @@ internal sealed class PostgreSqlOutboxStore : IOutboxStore, IOutboxBatchStore
                     OldestDueAge = reader.IsDBNull(4) ? null : TimeSpan.FromSeconds(Math.Max(0, reader.GetDouble(4))),
                 };
             }
+        }
+    }
+
+    public async Task<IReadOnlyList<OutboxDestinationBacklog>> GetDestinationBacklogAsync(int maxDestinations, CancellationToken cancellationToken)
+    {
+        var command = CreateCommand(_settings.DestinationBacklogSql);
+        await using (command.ConfigureAwait(false))
+        {
+            command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = maxDestinations, NpgsqlDbType = NpgsqlDbType.Integer });
+            var result = new List<OutboxDestinationBacklog>();
+            var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+            await using (reader.ConfigureAwait(false))
+            {
+                while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+                {
+                    result.Add(new OutboxDestinationBacklog
+                    {
+                        Destination = reader.IsDBNull(0) ? null : reader.GetString(0),
+                        Due = reader.GetInt64(1),
+                        OldestDueAge = TimeSpan.FromSeconds(Math.Max(0, reader.GetDouble(2))),
+                    });
+                }
+            }
+
+            return result;
         }
     }
 
@@ -288,6 +318,8 @@ internal sealed class PostgreSqlOutboxStore : IOutboxStore, IOutboxBatchStore
         DeliveredAt = reader.IsDBNull(15) ? null : reader.GetFieldValue<DateTimeOffset>(15),
         DeadLetteredAt = reader.IsDBNull(16) ? null : reader.GetFieldValue<DateTimeOffset>(16),
         LastError = reader.IsDBNull(17) ? null : reader.GetString(17),
+        OrderingKey = reader.IsDBNull(18) ? null : reader.GetString(18),
+        OrderingSequence = reader.IsDBNull(19) ? null : reader.GetInt64(19),
     };
 
     private static async Task<IReadOnlyList<OutboxMessageDetails>> ReadDetailsListAsync(
@@ -316,9 +348,15 @@ internal sealed class PostgreSqlOutboxStore : IOutboxStore, IOutboxBatchStore
         }
 
         batch.Timeout = _settings.CommandTimeoutSeconds;
-        if (records.Count > 1)
+        var keyed = false;
+        foreach (var record in records)
         {
-            batch.BatchCommands.Add(CreateInsertManyCommand(records));
+            keyed |= record.OrderingKey is not null;
+        }
+
+        if (keyed || records.Count > 1)
+        {
+            batch.BatchCommands.Add(CreateInsertManyCommand(records, keyed));
             await batch.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
             return;
         }
@@ -343,8 +381,11 @@ internal sealed class PostgreSqlOutboxStore : IOutboxStore, IOutboxBatchStore
         await batch.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
     }
 
-    /// <summary>One multi-row insert over parallel arrays (see <see cref="PostgreSqlSettings.InsertManySql"/>).</summary>
-    private NpgsqlBatchCommand CreateInsertManyCommand(IReadOnlyList<OutboxRecord> records)
+    /// <summary>
+    /// One multi-row insert over parallel arrays (see <see cref="PostgreSqlSettings.InsertManySql"/>), or, when any record has an
+    /// ordering key, the keyed variant that also locks the keys and assigns their sequence numbers (<see cref="PostgreSqlSettings.InsertKeyedSql"/>).
+    /// </summary>
+    private NpgsqlBatchCommand CreateInsertManyCommand(IReadOnlyList<OutboxRecord> records, bool keyed)
     {
         var count = records.Count;
         var ids = new Guid[count];
@@ -372,7 +413,7 @@ internal sealed class PostgreSqlOutboxStore : IOutboxStore, IOutboxBatchStore
             delays[i] = record.Delay;
         }
 
-        var command = new NpgsqlBatchCommand(_settings.InsertManySql);
+        var command = new NpgsqlBatchCommand(keyed ? _settings.InsertKeyedSql : _settings.InsertManySql);
         var parameters = command.Parameters;
         parameters.Add(new NpgsqlParameter<Guid[]> { TypedValue = ids, NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid });
         parameters.Add(new NpgsqlParameter<string[]> { TypedValue = types, NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text });
@@ -384,7 +425,61 @@ internal sealed class PostgreSqlOutboxStore : IOutboxStore, IOutboxBatchStore
         parameters.Add(new NpgsqlParameter<string?[]> { TypedValue = causationIds, NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text });
         parameters.Add(new NpgsqlParameter<DateTimeOffset?[]> { TypedValue = deliverAt, NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.TimestampTz });
         parameters.Add(new NpgsqlParameter<TimeSpan?[]> { TypedValue = delays, NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Interval });
+        if (keyed)
+        {
+            var orderingKeys = new string?[count];
+            for (var i = 0; i < count; i++)
+            {
+                orderingKeys[i] = records[i].OrderingKey;
+            }
+
+            parameters.Add(new NpgsqlParameter<string?[]> { TypedValue = orderingKeys, NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text });
+        }
+
         return command;
+    }
+
+    public async Task<int> DeleteIdleOrderingKeysAsync(TimeSpan olderThan, int maxCount, CancellationToken cancellationToken)
+    {
+        // Two statements in one READ COMMITTED transaction (review KO-01): lock idle keys, then delete those that are still idle
+        // under a fresh snapshot. One statement cannot do this, because its NOT EXISTS sees only the snapshot taken before the lock.
+        var connection = await _dataSource.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
+        await using (connection.ConfigureAwait(false))
+        {
+            var transaction = await connection.BeginTransactionAsync(System.Data.IsolationLevel.ReadCommitted, cancellationToken).ConfigureAwait(false);
+            await using (transaction.ConfigureAwait(false))
+            {
+                var keys = new List<string>();
+                var select = new NpgsqlCommand(_settings.SelectIdleKeysSql, connection, transaction) { CommandTimeout = _settings.CommandTimeoutSeconds };
+                await using (select.ConfigureAwait(false))
+                {
+                    select.Parameters.Add(Interval(olderThan));
+                    select.Parameters.Add(new NpgsqlParameter<int> { TypedValue = maxCount, NpgsqlDbType = NpgsqlDbType.Integer });
+                    var reader = await select.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+                    await using (reader.ConfigureAwait(false))
+                    {
+                        while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+                        {
+                            keys.Add(reader.GetString(0));
+                        }
+                    }
+                }
+
+                var deleted = 0;
+                if (keys.Count > 0)
+                {
+                    var delete = new NpgsqlCommand(_settings.DeleteLockedIdleKeysSql, connection, transaction) { CommandTimeout = _settings.CommandTimeoutSeconds };
+                    await using (delete.ConfigureAwait(false))
+                    {
+                        delete.Parameters.Add(new NpgsqlParameter<string[]> { TypedValue = [.. keys], NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text });
+                        deleted = await delete.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+                    }
+                }
+
+                await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
+                return deleted;
+            }
+        }
     }
 
     /// <summary>The payload as an exact-length array, without copying when it already is one (the serializer's usual output).</summary>

@@ -11,7 +11,8 @@ public sealed class MySqlOutboxOptions
 
     /// <summary>
     /// The outbox table name, at most 58 characters (MySQL names the table's CHECK constraint <c>&lt;table&gt;_chk_1</c>, within its
-    /// 64-character limit). Defaults to <c>outbox_messages</c>.
+    /// 64-character limit). Defaults to <c>outbox_messages</c>. The ordering key table is named <c>&lt;table&gt;_keys</c>, in the same
+    /// database.
     /// </summary>
     public string TableName { get; set; } = "outbox_messages";
 

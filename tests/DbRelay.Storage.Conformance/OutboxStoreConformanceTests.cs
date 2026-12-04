@@ -16,7 +16,7 @@ public sealed record OtherMessage(int Value);
 /// The behavioural contract every <see cref="IOutboxStore"/> must satisfy, exercised through the public DbRelay API against a real database.
 /// Each test instance gets its own schema, so tests (and target frameworks) can run in parallel against one database.
 /// </summary>
-public abstract class OutboxStoreConformanceTests : IAsyncLifetime
+public abstract partial class OutboxStoreConformanceTests : IAsyncLifetime
 {
     /// <summary>Non-ASCII text: Latin-1 accents, a BMP symbol and an astral emoji (surrogate pair). Escaped so file encoding can't corrupt it.</summary>
     protected const string UnicodeSample = "ünïcødé ✓ 😀";

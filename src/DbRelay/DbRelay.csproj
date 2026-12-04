@@ -3,6 +3,8 @@
   <PropertyGroup>
     <RootNamespace>DbRelay</RootNamespace>
     <Description>DbRelay engine: transactional outbox registration, background dispatcher with leases and lock tokens, retries with jittered backoff, dead-lettering, health checks and OpenTelemetry-compatible traces and metrics. Pair it with a storage provider such as DbRelay.PostgreSql.</Description>
+    <!-- The engine works with every provider, so it lists every supported database. -->
+    <PackageTags>$(PackageTags);postgresql;sqlserver;oracle;mysql;mariadb</PackageTags>
   </PropertyGroup>
 
   <ItemGroup>

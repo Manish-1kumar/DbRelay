@@ -14,6 +14,7 @@ namespace DbRelay.Soak;
 public static class Coordinator
 {
     private const int MaxAttempts = 8; // must match Worker
+    private const int OrderingKeyCount = 40;
 
     public static async Task<int> RunAsync(Provider provider, TimeSpan duration, int workerCount, string reportPath, double messagesPerSecond, bool keep)
     {
@@ -144,6 +145,9 @@ public static class Coordinator
             var effectiveRate = burst ? rate * 10 : rate;
             var count = Random.Shared.Next(1, 6);
             var commit = Random.Shared.NextDouble() >= 0.2;
+            // ADR 0007: half of the transactions write one of OrderingKeyCount keys; the verifier checks each key's delivery order.
+            var orderingKey = Random.Shared.NextDouble() < 0.5 ? $"soak-key-{Random.Shared.Next(OrderingKeyCount)}" : null;
+            var options = orderingKey is null ? null : new EnqueueOptions { OrderingKey = orderingKey };
             try
             {
                 await using var connection = await db.OpenAsync("soak-producer", stop);
@@ -152,8 +156,8 @@ public static class Coordinator
                     .Select(_ => new SoakMessage(Interlocked.Increment(ref sequence), Random.Shared.NextDouble() < 0.02, filler))
                     .ToList();
                 IReadOnlyList<Guid> ids = count == 1
-                    ? [await outbox.EnqueueAsync(transaction, messages[0], stop)]
-                    : await outbox.EnqueueManyAsync(transaction, messages, stop);
+                    ? [await outbox.EnqueueAsync(connection, transaction, messages[0], options, stop)]
+                    : await outbox.EnqueueManyAsync(connection, transaction, messages, options, stop);
                 for (var i = 0; i < ids.Count; i++)
                 {
                     await connection.ExecuteAsync(db.InsertOrderSql, new { Id = db.Id(ids[i]), Poison = db.Bool(messages[i].Poison) }, transaction);
@@ -165,6 +169,10 @@ public static class Coordinator
                     Interlocked.Increment(ref stats.CommittedTransactions);
                     Interlocked.Add(ref stats.CommittedMessages, count);
                     Interlocked.Add(ref stats.PoisonMessages, messages.Count(m => m.Poison));
+                    if (orderingKey is not null)
+                    {
+                        Interlocked.Add(ref stats.KeyedMessages, count);
+                    }
                 }
                 else
                 {
@@ -334,6 +342,8 @@ public static class Coordinator
         var deliveredWithoutSink = await Count($"SELECT COUNT(*) FROM {outbox} m WHERE m.status = 2 AND NOT EXISTS (SELECT 1 FROM {sink} s WHERE s.message_id = m.id)");
         var sinkRows = await Count($"SELECT COUNT(*) FROM {sink}");
         var sinkDistinct = await Count($"SELECT COUNT(DISTINCT message_id) FROM {sink}");
+        var effects = await Count($"SELECT COUNT(*) FROM {db.T("effects")}");
+        var effectsApplied = await Count($"SELECT applied FROM {db.T("effect_total")} WHERE id = 1");
         var sunkButNotDelivered = await Count($"SELECT COUNT(DISTINCT s.message_id) FROM {sink} s JOIN {outbox} m ON m.id = s.message_id WHERE m.status <> 2");
         var poisonSunk = await Count($"SELECT COUNT(DISTINCT s.message_id) FROM {sink} s JOIN {orders} o ON o.message_id = s.message_id WHERE o.poison = {db.P("yes")}", new { yes });
 
@@ -341,6 +351,31 @@ public static class Coordinator
         var sinkIds = await db.QueryIdsAsync(c, $"SELECT DISTINCT {db.IdExpr("message_id")} FROM {sink}");
         var rolledBackInOutbox = rolledBack.Count(outboxIds.Contains);
         var rolledBackDelivered = rolledBack.Count(sinkIds.Contains);
+
+        // ADR 0007: per key, sequences are gap-free from 1, and first arrivals at the sink follow the sequence. Cleanup is off in
+        // the workers, so no key is deleted and restarted during the run.
+        var keyed = (await c.QueryAsync<(string Key, long Seq, DateTime First)>(
+            $"SELECT m.ordering_key, m.ordering_seq, MIN(s.received_at) FROM {outbox} m JOIN {sink} s ON s.message_id = m.id " +
+            "WHERE m.ordering_key IS NOT NULL GROUP BY m.id, m.ordering_key, m.ordering_seq",
+            commandTimeout: 600)).ToList();
+        var keyedStored = await Count($"SELECT COUNT(*) FROM {outbox} WHERE ordering_key IS NOT NULL");
+        var keyedSeqs = (await c.QueryAsync<(string Key, long Seq)>($"SELECT ordering_key, ordering_seq FROM {outbox} WHERE ordering_key IS NOT NULL", commandTimeout: 600)).ToList();
+        var keysWithGaps = keyedSeqs.GroupBy(r => r.Key, StringComparer.Ordinal)
+            .Count(g => !g.Select(r => r.Seq).Order().SequenceEqual(Enumerable.Range(1, g.Count()).Select(i => (long)i)));
+        var outOfOrder = 0;
+        foreach (var group in keyed.GroupBy(r => r.Key, StringComparer.Ordinal))
+        {
+            var previous = DateTime.MinValue;
+            foreach (var row in group.OrderBy(r => r.Seq))
+            {
+                if (row.First < previous)
+                {
+                    outOfOrder++;
+                }
+
+                previous = row.First;
+            }
+        }
 
         var latencySql = db.LatencySql(outbox);
         var latencies = (await c.QueryAsync<double>(latencySql, commandTimeout: 600)).OrderBy(x => x).ToArray();
@@ -362,6 +397,10 @@ public static class Coordinator
             ("Nothing left Pending or Processing after the drain", stuck == 0, $"{stuck} rows"),
             ($"Attempts bounded (<= MaxAttempts + 1 = {MaxAttempts + 1})", overAttempts == 0, $"max attempt_count {maxAttempt}"),
             ("Every Delivered row reached the external system (sink)", deliveredWithoutSink == 0, $"{deliveredWithoutSink} rows"),
+            ("Ordering: each key's sequence is gap-free from 1", keysWithGaps == 0, $"{keysWithGaps} keys with gaps; {keyedStored:N0} keyed messages in {keyedSeqs.Select(r => r.Key).Distinct(StringComparer.Ordinal).Count()} keys"),
+            ("Ordering: per key, first deliveries reached the sink in sequence order", outOfOrder == 0, $"{outOfOrder} out of order among {keyed.Count:N0} delivered keyed messages"),
+            ("Effects: each delivered message's effect was applied exactly once (idempotent consumer, issue #10)", effects == sinkDistinct && effectsApplied == effects,
+                $"{effectsApplied:N0} effects for {sinkDistinct:N0} delivered messages, from {sinkRows:N0} deliveries ({sinkRows - sinkDistinct:N0} duplicates absorbed)"),
         };
         var passed = checks.All(x => x.Passed);
         var duplicates = sinkRows - sinkDistinct;
@@ -379,7 +418,7 @@ public static class Coordinator
         L($"| Worker processes | {workerCount} (w0 is never killed and is the memory-trend probe) |");
         L($"| Target rate | ~{rate} msg/s, with a 10x burst for 20 s every 5 min |");
         L("| Dispatcher | BatchSize 50, MaxConcurrency 8, lease 10 s, timeout 3 s, MaxAttempts 8, batched acknowledgements on |");
-        L("| Handler | 1-30 ms latency; 5% Retry, 2% throws; 2% of messages are poison and dead-lettered; success writes to a sink table before acknowledging |");
+        L("| Handler | 1-30 ms latency; 5% Retry, 2% throws; 2% of messages are poison and dead-lettered; success writes a sink row and applies an idempotent effect, in one transaction, before acknowledging |");
         L("| Producer | 1-5 messages per transaction; 20% of transactions rolled back |");
         L();
         L("## Load and chaos");
@@ -389,6 +428,7 @@ public static class Coordinator
         L($"| Committed transactions / messages | {stats.CommittedTransactions:N0} / {stats.CommittedMessages:N0} |");
         L($"| Rolled-back transactions / messages | {stats.RolledBackTransactions:N0} / {stats.RolledBackMessages:N0} |");
         L($"| Poison messages committed | {stats.PoisonMessages:N0} |");
+        L($"| Keyed messages committed (ADR 0007) | {stats.KeyedMessages:N0} in up to {OrderingKeyCount} keys |");
         L($"| Producer errors (transaction failed and rolled back) | {stats.ProducerErrors:N0}{(stats.LastProducerError is null ? "" : $" (last: {stats.LastProducerError})")} |");
         L($"| Worker processes hard-killed | {stats.WorkerKills} |");
         L($"| Workers stopped gracefully | {stats.GracefulStops} |");
@@ -464,6 +504,7 @@ public static class Coordinator
         public long RolledBackTransactions;
         public long RolledBackMessages;
         public long PoisonMessages;
+        public long KeyedMessages;
         public long ProducerErrors;
         public string? LastProducerError;
         public int WorkerKills;

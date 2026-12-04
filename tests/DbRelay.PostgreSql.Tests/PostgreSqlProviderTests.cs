@@ -105,10 +105,37 @@ public sealed class PostgreSqlProviderTests(PostgreSqlFixture fixture)
         Assert.Contains("CREATE TABLE IF NOT EXISTS \"Billing\".\"outbox\"", script, StringComparison.Ordinal);
         Assert.Contains("\"ix_outbox_claim\"", script, StringComparison.Ordinal);
         Assert.DoesNotContain("DROP ", script, StringComparison.OrdinalIgnoreCase);
-        Assert.DoesNotContain("ALTER ", script, StringComparison.OrdinalIgnoreCase);
+        // Version 2 is additive: the only ALTER statements add nullable columns, idempotently (ADR 0007).
+        var alters = System.Text.RegularExpressions.Regex.Matches(script, @"\bALTER\b[^;]*;", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+        Assert.Equal(2, alters.Count);
+        Assert.All(alters, a => Assert.Matches(@"^ALTER TABLE ""Billing""\.""outbox"" ADD COLUMN IF NOT EXISTS ordering_(key text|seq bigint) NULL;$", a.Value));
+        Assert.Contains("CREATE TABLE IF NOT EXISTS \"Billing\".\"outbox_keys\"", script, StringComparison.Ordinal);
     }
 
     // ---- Schema creation ----------------------------------------------------------------------------------------------
+
+    [Fact]
+    public async Task EnsureCreated_on_an_up_to_date_schema_does_not_wait_for_open_writers()
+    {
+        // Review KO-03: CREATE INDEX IF NOT EXISTS and ALTER TABLE ... IF NOT EXISTS take their table lock before checking, so an
+        // unguarded script waited for every open transaction that wrote to the outbox or key table, and new writers queued behind
+        // it. The script's catalog checks avoid both on a schema that is already up to date.
+        RequireDatabase();
+        var schema = PostgreSqlTestHelpers.NewSchemaName();
+        await using var services = Build(relay => relay.UsePostgreSql(fixture.DataSource, pg => pg.Schema = schema));
+        var manager = services.GetRequiredService<IOutboxSchemaManager>();
+        await manager.EnsureCreatedAsync(Ct);
+
+        await using var writer = await fixture.DataSource.OpenConnectionAsync(Ct);
+        await using var transaction = await writer.BeginTransactionAsync(Ct);
+        await services.GetRequiredService<IOutbox>().EnqueueAsync(transaction, new TestMessage("open"), new EnqueueOptions { OrderingKey = "k" }, Ct);
+
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(Ct);
+        timeout.CancelAfter(TimeSpan.FromSeconds(10));
+        await manager.EnsureCreatedAsync(timeout.Token); // would wait for the open transaction without the checks
+
+        await transaction.RollbackAsync(Ct);
+    }
 
     [Fact]
     public async Task EnsureCreated_is_safe_when_run_concurrently()
@@ -137,10 +164,14 @@ public sealed class PostgreSqlProviderTests(PostgreSqlFixture fixture)
                 var indexes = (await connection.QueryAsync<string>(
                     "SELECT indexname FROM pg_indexes WHERE schemaname = @schema AND tablename = 'outbox_messages' ORDER BY indexname",
                     new { schema })).ToArray();
-                Assert.Equal(["ix_outbox_messages_claim", "ix_outbox_messages_cleanup", "ix_outbox_messages_dead", "outbox_messages_pkey"], indexes);
+                Assert.Equal(["ix_outbox_messages_claim", "ix_outbox_messages_cleanup", "ix_outbox_messages_dead", "ix_outbox_messages_ordering", "outbox_messages_pkey"], indexes);
+                var keyIndexes = (await connection.QueryAsync<string>(
+                    "SELECT indexname FROM pg_indexes WHERE schemaname = @schema AND tablename = 'outbox_messages_keys' ORDER BY indexname",
+                    new { schema })).ToArray();
+                Assert.Equal(["ix_outbox_messages_keys_idle", "outbox_messages_keys_pkey"], keyIndexes);
                 var version = await connection.ExecuteScalarAsync<int>(
                     $"SELECT version FROM \"{schema}\".schema_version WHERE component = 'outbox:outbox_messages'");
-                Assert.Equal(1, version);
+                Assert.Equal(2, version);
             }
             finally
             {
@@ -174,7 +205,10 @@ public sealed class PostgreSqlProviderTests(PostgreSqlFixture fixture)
             await using var connection = await fixture.DataSource.OpenConnectionAsync(Ct);
             var longIndexes = await connection.ExecuteScalarAsync<int>(
                 "SELECT count(*) FROM pg_indexes WHERE schemaname = @schema AND tablename = @longTable", new { schema, longTable });
-            Assert.Equal(4, longIndexes); // primary key + claim + cleanup + dead (no truncation collisions)
+            Assert.Equal(5, longIndexes); // primary key + claim + cleanup + dead + ordering (no truncation collisions)
+            var tables = await connection.ExecuteScalarAsync<int>(
+                "SELECT count(*) FROM pg_tables WHERE schemaname = @schema", new { schema });
+            Assert.Equal(5, tables); // two outbox tables, their two key tables (the long one's name is shortened with a hash), schema_version
             var versions = await connection.ExecuteScalarAsync<int>($"SELECT count(*) FROM \"{schema}\".schema_version");
             Assert.Equal(2, versions);
         }

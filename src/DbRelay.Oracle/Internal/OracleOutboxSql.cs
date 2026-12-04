@@ -22,11 +22,20 @@ internal sealed class OracleOutboxSql
     /// </summary>
     internal const int MaxInsertRowsPerStatement = 90;
 
+    /// <summary>Rows per <c>INSERT ALL</c> of a keyed insert (ADR 0007), where each row also sets its ordering key and sequence: 12 columns.</summary>
+    internal const int MaxKeyedInsertRowsPerStatement = 83;
+
+    /// <summary>Columns set by each row of a keyed insert.</summary>
+    internal const int KeyedInsertColumns = 12;
+
     /// <summary>Upper bound for rows deleted or requeued by one statement.</summary>
     internal const int MaxRowsPerBulkStatement = 1000;
 
     /// <summary>Hexadecimal characters per GUID in the ID lists passed to and from PL/SQL (16 bytes).</summary>
     internal const int HexPerId = 32;
+
+    /// <summary>The number of indexes <see cref="HealthCheck"/> requires to be valid (see there).</summary>
+    internal const int HealthCheckIndexCount = 5;
 
     private const int MaxIdentifierLength = 128;
 
@@ -41,15 +50,24 @@ internal sealed class OracleOutboxSql
 
     internal const string DeadKey = "(CASE WHEN STATUS = 3 THEN DEAD_LETTERED_AT END)";
 
+    /// <summary>
+    /// The ordering index's key expressions (ADR 0007): the key and sequence of pending and leased rows; NULL for every other row,
+    /// so the index holds only keyed rows in status 0 or 1. Statements must use exactly this text so the optimizer matches the index.
+    /// </summary>
+    internal const string OrderingKeyKey = "(CASE WHEN STATUS IN (0, 1) THEN ORDERING_KEY END)";
+
+    internal const string OrderingSeqKey = "(CASE WHEN STATUS IN (0, 1) THEN ORDERING_SEQ END)";
+
     /// <summary>Columns read into an <c>OutboxMessageDetails</c>, in ordinal order (see <c>OracleOutboxStore.ReadDetails</c>).</summary>
     internal static readonly string[] DetailColumns =
     [
         "ID", "MESSAGE_TYPE", "DESTINATION", "PAYLOAD", "CONTENT_TYPE", "HEADERS", "CORRELATION_ID", "CAUSATION_ID", "STATUS",
         "ATTEMPT_COUNT", "CREATED_AT", "SCHEDULED_AT", "AVAILABLE_AT", "LOCKED_BY", "LAST_ATTEMPT_AT", "DELIVERED_AT",
-        "DEAD_LETTERED_AT", "LAST_ERROR",
+        "DEAD_LETTERED_AT", "LAST_ERROR", "ORDERING_KEY", "ORDERING_SEQ",
     ];
 
     private readonly ConcurrentDictionary<int, string> _inserts = new();
+    private readonly ConcurrentDictionary<int, string> _keyedInserts = new();
     private readonly ConcurrentDictionary<int, string> _claimedRows = new();
     private readonly string _columns;
 
@@ -65,20 +83,34 @@ internal sealed class OracleOutboxSql
         ClaimIndexName = BoundedName("IX_", TableName, "_CLAIM");
         CleanupIndexName = BoundedName("IX_", TableName, "_CLEANUP");
         DeadIndexName = BoundedName("IX_", TableName, "_DEAD");
+        OrderingIndexName = BoundedName("IX_", TableName, "_ORDERING");
+        KeysTableName = BoundedName(string.Empty, TableName, "_KEYS");
+        KeysPrimaryKeyName = BoundedName("PK_", TableName, "_KEYS");
+        KeysIdleIndexName = BoundedName("IX_", TableName, "_KEYS_IDLE");
+        KeysTable = Qualify(KeysTableName);
 
         _columns = string.Join(", ", DetailColumns);
         var table = Table;
+        var keys = KeysTable;
+
+        // The owner of the table, for the data dictionary: the configured schema, or the schema unqualified names resolve to.
+        var owner = Schema is null ? "SYS_CONTEXT('USERENV', 'CURRENT_SCHEMA')" : "'" + Schema + "'";
 
         CreateScript = LoadScript()
             .Replace("{{table}}", table, StringComparison.Ordinal)
             .Replace("{{table_name}}", TableName, StringComparison.Ordinal)
+            .Replace("{{owner}}", owner, StringComparison.Ordinal)
             .Replace("{{version_table}}", VersionTable, StringComparison.Ordinal)
             .Replace("{{pk}}", PrimaryKeyName, StringComparison.Ordinal)
             .Replace("{{ck_status}}", StatusConstraintName, StringComparison.Ordinal)
             .Replace("{{ck_id}}", IdConstraintName, StringComparison.Ordinal)
             .Replace("{{ix_claim}}", Qualify(ClaimIndexName), StringComparison.Ordinal)
             .Replace("{{ix_cleanup}}", Qualify(CleanupIndexName), StringComparison.Ordinal)
-            .Replace("{{ix_dead}}", Qualify(DeadIndexName), StringComparison.Ordinal);
+            .Replace("{{ix_dead}}", Qualify(DeadIndexName), StringComparison.Ordinal)
+            .Replace("{{ix_ordering}}", Qualify(OrderingIndexName), StringComparison.Ordinal)
+            .Replace("{{keys}}", keys, StringComparison.Ordinal)
+            .Replace("{{pk_keys}}", KeysPrimaryKeyName, StringComparison.Ordinal)
+            .Replace("{{ix_keys_idle}}", Qualify(KeysIdleIndexName), StringComparison.Ordinal);
         CreateBlock = ToExecutableBlock(CreateScript);
 
         // One PL/SQL block, autocommitted as one statement. FOR UPDATE SKIP LOCKED locks rows as they are fetched, one at a time
@@ -89,6 +121,9 @@ internal sealed class OracleOutboxSql
         // then reads those rows with GetClaimedRows (OR-11). :pause_ms is a test seam (zero in production): it holds the cursor
         // open between choosing the candidates and locking them, so a test can change a row in that gap (OR-01). DBMS_SESSION is
         // reached through EXECUTE IMMEDIATE, so the block compiles even where its EXECUTE privilege has been revoked.
+        // ADR 0007: the cursor and the OR-01 re-check both apply the head check (see HeadCheck), so a keyed row is claimed only
+        // while no row of its key with a lower sequence is pending or leased. The re-check's subquery reads the data committed when
+        // the UPDATE starts, so it also sees anything committed after the cursor was opened.
         Claim =
             $"""
             DECLARE
@@ -115,10 +150,11 @@ internal sealed class OracleOutboxSql
                     -- OR-01: the cursor chose this row from its read snapshot, but locked the current version at fetch time. Re-check
                     -- the claim condition against that current version, so a row another session claimed or acknowledged in between is
                     -- never claimed twice, and count only rows actually updated.
-                    UPDATE {table}
+                    UPDATE {table} u
                        SET STATUS = 1, LOCK_TOKEN = :lock_token, LOCKED_BY = :worker_id, ATTEMPT_COUNT = ATTEMPT_COUNT + 1,
                            LAST_ATTEMPT_AT = v_now, AVAILABLE_AT = v_until
-                     WHERE ROWID = v_rid AND STATUS IN (0, 1) AND AVAILABLE_AT <= v_now;
+                     WHERE ROWID = v_rid AND STATUS IN (0, 1) AND AVAILABLE_AT <= v_now
+                       AND {HeadCheck("u")};
                     IF SQL%ROWCOUNT = 1 THEN
                         v_count := v_count + 1;
                         v_bytes := v_bytes + v_size;
@@ -168,6 +204,27 @@ internal sealed class OracleOutboxSql
             END;
             """;
 
+        // ADR 0007 key cleanup, like DeleteDelivered. SKIP LOCKED passes over keys an enqueuing transaction holds. The cursor
+        // chose its rows from its read snapshot, but locks their current versions, so the DELETE checks both conditions again: a key
+        // enqueued after the cursor opened has a fresh UPDATED_AT, and its new message is visible to the DELETE's own subquery.
+        DeleteIdleKeys =
+            $"""
+            DECLARE
+                TYPE t_rowids IS TABLE OF ROWID INDEX BY PLS_INTEGER;
+                v_rowids t_rowids;
+                v_cutoff TIMESTAMP(6) := {Now} - NUMTODSINTERVAL(:older_than_ms / 1000, 'SECOND');
+                CURSOR c_idle IS
+                    {IdleKeyCandidates("v_cutoff")};
+            BEGIN
+                OPEN c_idle;
+                FETCH c_idle BULK COLLECT INTO v_rowids LIMIT :max_count;
+                CLOSE c_idle;
+                FORALL i IN 1 .. v_rowids.COUNT
+                    DELETE FROM {keys} k WHERE ROWID = v_rowids(i) AND UPDATED_AT < v_cutoff AND {NoOpenMessage("k")};
+                :affected := SQL%ROWCOUNT;
+            END;
+            """;
+
         SelectById = $"SELECT {_columns} FROM {table} WHERE ID = :id";
 
         // Each count reads only its function-based index (claim: STATUS IN (0, 1); cleanup: STATUS = 2; dead: STATUS = 3), hinted, so
@@ -189,6 +246,18 @@ internal sealed class OracleOutboxSql
                   FROM {table} t WHERE {ClaimKey} IS NOT NULL) c
             """;
 
+        // ADR 0008: due messages per destination, oldest first, through the claim index's function-based key.
+        DestinationBacklog =
+            $"""
+            SELECT DESTINATION, due,
+                   EXTRACT(DAY FROM age) * 86400000 + EXTRACT(HOUR FROM age) * 3600000 + EXTRACT(MINUTE FROM age) * 60000
+                   + ROUND(EXTRACT(SECOND FROM age) * 1000)
+            FROM (SELECT DESTINATION, COUNT(*) AS due, MIN(due_at) AS oldest, {Now} - MIN(due_at) AS age
+                  FROM (SELECT {Hint("INDEX", ClaimIndexName)} t.DESTINATION, {ClaimKey} AS due_at FROM {table} t WHERE {ClaimKey} <= {Now})
+                  GROUP BY DESTINATION)
+            ORDER BY oldest FETCH FIRST :max_destinations ROWS ONLY
+            """;
+
         Requeue =
             $"UPDATE {table} SET STATUS = 0, AVAILABLE_AT = {Now}, ATTEMPT_COUNT = 0, DEAD_LETTERED_AT = NULL, LOCK_TOKEN = NULL " +
             "WHERE ID = :id AND STATUS = 3";
@@ -196,15 +265,19 @@ internal sealed class OracleOutboxSql
         RequeueDeadLettered = RequeueMany(table, filterByType: false);
         RequeueDeadLetteredOfType = RequeueMany(table, filterByType: true);
 
-        // OR-12: the table must answer, and its three function-based indexes must exist and be usable. Oracle ignores a hint whose
-        // index is missing or unusable, so DbRelay would otherwise keep working with full table scans, slower by orders of magnitude.
-        var owner = Schema is null ? "SYS_CONTEXT('USERENV', 'CURRENT_SCHEMA')" : "'" + Schema + "'";
+        // OR-12: the table must answer, and the indexes DbRelay's statements are hinted to must exist and be usable: the four
+        // function-based indexes of the outbox table and the idle index of the key table (ADR 0007). Oracle ignores a hint whose
+        // index is missing or unusable, so DbRelay would otherwise keep working with full table scans, slower by orders of
+        // magnitude. A version 1 schema has no ordering index, so the check also reports a schema that EnsureCreatedAsync has
+        // not upgraded yet.
         HealthCheck =
             $"""
             SELECT (SELECT COUNT(*) FROM {table} WHERE ROWNUM = 1),
                    (SELECT COUNT(*) FROM ALL_INDEXES
-                    WHERE OWNER = {owner} AND TABLE_NAME = '{TableName}'
-                      AND INDEX_NAME IN ('{ClaimIndexName}', '{CleanupIndexName}', '{DeadIndexName}')
+                    WHERE OWNER = {owner}
+                      AND ((TABLE_NAME = '{TableName}'
+                            AND INDEX_NAME IN ('{ClaimIndexName}', '{CleanupIndexName}', '{DeadIndexName}', '{OrderingIndexName}'))
+                           OR (TABLE_NAME = '{KeysTableName}' AND INDEX_NAME = '{KeysIdleIndexName}'))
                       AND STATUS = 'VALID' AND (FUNCIDX_STATUS IS NULL OR FUNCIDX_STATUS = 'ENABLED'))
             FROM DUAL
             """;
@@ -231,6 +304,19 @@ internal sealed class OracleOutboxSql
 
     public string DeadIndexName { get; }
 
+    /// <summary>The function-based index of the claim's head check (ADR 0007).</summary>
+    public string OrderingIndexName { get; }
+
+    /// <summary>The ordering key table's name (ADR 0007), <c>{table}_KEYS</c>.</summary>
+    public string KeysTableName { get; }
+
+    /// <summary>The quoted, optionally schema-qualified ordering key table.</summary>
+    public string KeysTable { get; }
+
+    public string KeysPrimaryKeyName { get; }
+
+    public string KeysIdleIndexName { get; }
+
     /// <summary>The script for people and migration tools (ends with a SQL*Plus <c>/</c>).</summary>
     public string CreateScript { get; }
 
@@ -253,9 +339,14 @@ internal sealed class OracleOutboxSql
 
     public string DeleteDelivered { get; }
 
+    /// <summary>Deletes up to <c>:max_count</c> idle ordering keys (ADR 0007); <c>:affected</c> returns how many.</summary>
+    public string DeleteIdleKeys { get; }
+
     public string SelectById { get; }
 
     public string Statistics { get; }
+
+    public string DestinationBacklog { get; }
 
     public string Requeue { get; }
 
@@ -282,18 +373,124 @@ internal sealed class OracleOutboxSql
         ArgumentOutOfRangeException.ThrowIfGreaterThan(rows, OutboxLimits.MaxEnqueueBatchSize);
         if (rows <= MaxInsertRowsPerStatement)
         {
-            return _inserts.GetOrAdd(rows, static (count, sql) => sql.BuildInsertAll(0, count), this);
+            return _inserts.GetOrAdd(rows, static (count, sql) => sql.BuildInsertAll(0, count, keyIndexes: null), this);
         }
 
         // Not cached: a block for 1,000 rows is about 300 KB of text, and its parse cost is small next to sending the rows.
         var block = new StringBuilder("BEGIN\n");
         for (var start = 0; start < rows; start += MaxInsertRowsPerStatement)
         {
-            block.Append(BuildInsertAll(start, Math.Min(MaxInsertRowsPerStatement, rows - start))).Append(";\n");
+            block.Append(BuildInsertAll(start, Math.Min(MaxInsertRowsPerStatement, rows - start), keyIndexes: null)).Append(";\n");
         }
 
         return block.Append("END;").ToString();
     }
+
+    /// <summary>
+    /// The anonymous PL/SQL block inserting a call's records when at least one has an ordering key (ADR 0007). Record <c>i</c>'s key
+    /// is key number <paramref name="keyIndexes"/>[i] of the call's distinct keys, which are in ordinal order, or -1 when it has none.
+    /// Parameters: <c>:k{j}</c> (key) and <c>:n{j}</c> (its record count) per key, the ten insert parameters of
+    /// <see cref="GetInsert"/> per record, and <c>:os{i}</c> (the record's 1-based position among its key's records) per keyed record.
+    /// <list type="bullet">
+    /// <item>First it locks each key's row in the key table, in key order, and reserves the key's next <c>:n{j}</c> sequence numbers
+    /// (see <see cref="ReserveProcedure"/>). The lock lasts until the inserting transaction ends.</item>
+    /// <item>Then it inserts the records with <c>ORDERING_SEQ</c> = the key's last sequence before the call + position, in
+    /// <c>INSERT ALL</c> statements of up to <see cref="MaxKeyedInsertRowsPerStatement"/> rows.</item>
+    /// </list>
+    /// Oracle runs the block as one statement, so the key locks, the reserved numbers and the rows are all-or-nothing, even without
+    /// a caller transaction (it is then autocommitted as one call). Texts for the common layout, every record with the same key, are
+    /// cached by row count.
+    /// </summary>
+    public string GetKeyedInsert(IReadOnlyList<int> keyIndexes, int keyCount)
+    {
+        ArgumentNullException.ThrowIfNull(keyIndexes);
+        ArgumentOutOfRangeException.ThrowIfLessThan(keyIndexes.Count, 1, nameof(keyIndexes));
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(keyIndexes.Count, OutboxLimits.MaxEnqueueBatchSize, nameof(keyIndexes));
+        ArgumentOutOfRangeException.ThrowIfLessThan(keyCount, 1);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(keyCount, keyIndexes.Count);
+        foreach (var index in keyIndexes)
+        {
+            ArgumentOutOfRangeException.ThrowIfLessThan(index, -1, nameof(keyIndexes));
+            ArgumentOutOfRangeException.ThrowIfGreaterThanOrEqual(index, keyCount, nameof(keyIndexes));
+        }
+
+        if (keyCount == 1 && keyIndexes.Count <= MaxKeyedInsertRowsPerStatement && keyIndexes.All(index => index == 0))
+        {
+            return _keyedInserts.GetOrAdd(keyIndexes.Count, static (count, sql) => sql.BuildKeyedInsert(new int[count], 1), this);
+        }
+
+        return BuildKeyedInsert(keyIndexes, keyCount);
+    }
+
+    private string BuildKeyedInsert(IReadOnlyList<int> keyIndexes, int keyCount)
+    {
+        var block = new StringBuilder("DECLARE\n");
+        block.Append("    v_now TIMESTAMP(6) := ").Append(Now).Append(";\n");
+        for (var j = 0; j < keyCount; j++)
+        {
+            var key = j.ToString(CultureInfo.InvariantCulture);
+            block.Append("    v_k").Append(key).Append(" NVARCHAR2(").Append(OutboxLimits.MaxOrderingKeyLength.ToString(CultureInfo.InvariantCulture))
+                .Append(") := :k").Append(key).Append(";\n");
+            block.Append("    v_b").Append(key).Append(" NUMBER;\n");
+        }
+
+        block.Append(ReserveProcedure).Append("BEGIN\n");
+        for (var j = 0; j < keyCount; j++)
+        {
+            var key = j.ToString(CultureInfo.InvariantCulture);
+            block.Append("    reserve(v_k").Append(key).Append(", :n").Append(key).Append(", v_b").Append(key).Append(");\n");
+        }
+
+        for (var start = 0; start < keyIndexes.Count; start += MaxKeyedInsertRowsPerStatement)
+        {
+            block.Append(BuildInsertAll(start, Math.Min(MaxKeyedInsertRowsPerStatement, keyIndexes.Count - start), keyIndexes)).Append(";\n");
+        }
+
+        return block.Append("END;").ToString();
+    }
+
+    /// <summary>
+    /// The local procedure of <see cref="GetKeyedInsert"/>: locks <c>p_key</c>'s row in the key table and reserves <c>p_count</c>
+    /// sequence numbers after its last one; <c>p_base</c> receives the last number before them. Oracle's <c>MERGE</c> is not an
+    /// atomic upsert (two sessions can both decide to insert a new key, and one then fails with ORA-00001), so it updates first and
+    /// inserts only when the key has no row:
+    /// <list type="bullet">
+    /// <item>An existing key: the <c>UPDATE</c> locks the row (waiting for any transaction holding it) and increments the committed
+    /// <c>LAST_SEQ</c>.</item>
+    /// <item>A new key used by two transactions at once: both updates find no row, and the second insert waits on the primary key
+    /// for the first transaction. If that one commits, the insert fails with DUP_VAL_ON_INDEX, only that statement is rolled back,
+    /// and the loop updates the now visible row. If it rolls back, the insert succeeds and the numbering starts at 1.</item>
+    /// <item>The third attempt covers a key row that the idle key cleanup deleted in between. If that insert still finds a duplicate,
+    /// the error is raised. That happens under SERIALIZABLE isolation, where a key row committed after the caller's transaction began
+    /// stays invisible to its <c>UPDATE</c>; in READ COMMITTED the second attempt always sees it.</item>
+    /// </list>
+    /// </summary>
+    private string ReserveProcedure =>
+        $"""
+            PROCEDURE reserve(p_key IN NVARCHAR2, p_count IN PLS_INTEGER, p_base OUT NUMBER) IS
+                v_last NUMBER;
+            BEGIN
+                FOR attempt IN 1 .. 3 LOOP
+                    UPDATE {KeysTable} SET LAST_SEQ = LAST_SEQ + p_count, UPDATED_AT = v_now WHERE ORDERING_KEY = p_key
+                    RETURNING LAST_SEQ INTO v_last;
+                    IF SQL%ROWCOUNT = 1 THEN
+                        p_base := v_last - p_count;
+                        RETURN;
+                    END IF;
+                    BEGIN
+                        INSERT INTO {KeysTable} (ORDERING_KEY, LAST_SEQ, UPDATED_AT) VALUES (p_key, p_count, v_now);
+                        p_base := 0;
+                        RETURN;
+                    EXCEPTION
+                        WHEN DUP_VAL_ON_INDEX THEN
+                            IF attempt = 3 THEN
+                                RAISE;
+                            END IF;
+                    END;
+                END LOOP;
+            END;
+
+        """;
 
     /// <summary>Claimed rows are read in buckets of these sizes, padded by repeating the last ID, so few statement texts exist.</summary>
     internal static readonly int[] ClaimedRowBuckets = [1, 2, 4, 8, 16, 32, 64, 128, 256, 512, OutboxLimits.MaxClaimBatchSize];
@@ -317,7 +514,7 @@ internal sealed class OracleOutboxSql
     /// The admin page query: the narrow keys are filtered, sorted and paged first, then the page's full rows are fetched by primary
     /// key (as the other providers do, CR-21).
     /// </summary>
-    public string GetQuery(bool byStatus, bool byType, bool createdAfter, bool createdBefore)
+    public string GetQuery(bool byStatus, bool byType, bool createdAfter, bool createdBefore, bool byDestination = false)
     {
         var keys = new StringBuilder($"SELECT ID, CREATED_AT FROM {Table}");
         var separator = " WHERE ";
@@ -334,6 +531,7 @@ internal sealed class OracleOutboxSql
         Filter(byType, "MESSAGE_TYPE = :message_type");
         Filter(createdAfter, "CREATED_AT >= :created_after");
         Filter(createdBefore, "CREATED_AT < :created_before");
+        Filter(byDestination, "DESTINATION = :destination"); // ADR 0008
         keys.Append(" ORDER BY CREATED_AT, ID OFFSET :skip ROWS FETCH NEXT :take ROWS ONLY");
 
         var columns = string.Join(", ", DetailColumns.Select(c => "m." + c));
@@ -344,27 +542,38 @@ internal sealed class OracleOutboxSql
 
     private static string Quote(string identifier) => "\"" + identifier + "\"";
 
-    /// <summary>One statement inserting rows <paramref name="start"/> to <paramref name="start"/> + <paramref name="count"/> - 1.</summary>
-    private string BuildInsertAll(int start, int count)
+    /// <summary>
+    /// One statement inserting rows <paramref name="start"/> to <paramref name="start"/> + <paramref name="count"/> - 1. Without
+    /// <paramref name="keyIndexes"/>, the version 1 columns only. With them (inside <see cref="GetKeyedInsert"/>'s block), every row
+    /// also sets its ordering key and sequence from the block's variables <c>v_k{j}</c> and <c>v_b{j}</c>, or NULL for a row without
+    /// a key.
+    /// </summary>
+    private string BuildInsertAll(int start, int count, IReadOnlyList<int>? keyIndexes)
     {
         const string Columns = "(ID, MESSAGE_TYPE, DESTINATION, PAYLOAD, CONTENT_TYPE, HEADERS, CORRELATION_ID, CAUSATION_ID, SCHEDULED_AT, AVAILABLE_AT)";
-        static string Values(int i)
+        const string KeyedColumns =
+            "(ID, MESSAGE_TYPE, DESTINATION, PAYLOAD, CONTENT_TYPE, HEADERS, CORRELATION_ID, CAUSATION_ID, SCHEDULED_AT, AVAILABLE_AT, ORDERING_KEY, ORDERING_SEQ)";
+        string Values(int i)
         {
             var due = $"COALESCE(:da{i}, {Now} + NUMTODSINTERVAL(NVL(:dl{i}, 0) / 1000, 'SECOND'))";
+            var ordering = keyIndexes is null ? string.Empty
+                : keyIndexes[i] < 0 ? ", NULL, NULL"
+                : $", v_k{keyIndexes[i]}, v_b{keyIndexes[i]} + :os{i}";
 
             // An empty payload binds as NULL in Oracle; store an empty BLOB instead.
-            return $"VALUES (:id{i}, :mt{i}, :de{i}, NVL(:pl{i}, EMPTY_BLOB()), :ct{i}, :hd{i}, :co{i}, :ca{i}, {due}, {due})";
+            return $"VALUES (:id{i}, :mt{i}, :de{i}, NVL(:pl{i}, EMPTY_BLOB()), :ct{i}, :hd{i}, :co{i}, :ca{i}, {due}, {due}{ordering})";
         }
 
+        var columns = keyIndexes is null ? Columns : KeyedColumns;
         if (count == 1)
         {
-            return $"INSERT INTO {Table} {Columns} {Values(start)}";
+            return $"INSERT INTO {Table} {columns} {Values(start)}";
         }
 
         var sql = new StringBuilder("INSERT ALL");
         for (var i = start; i < start + count; i++)
         {
-            sql.Append('\n').Append("  INTO ").Append(Table).Append(' ').Append(Columns).Append(' ').Append(Values(i));
+            sql.Append('\n').Append("  INTO ").Append(Table).Append(' ').Append(columns).Append(' ').Append(Values(i));
         }
 
         return sql.Append("\nSELECT 1 FROM DUAL").ToString();
@@ -403,7 +612,30 @@ internal sealed class OracleOutboxSql
     /// </summary>
     internal string ClaimCandidates(string now) =>
         $"SELECT {Hint("INDEX", ClaimIndexName)} ROWID, ID, NVL(DBMS_LOB.GETLENGTH(PAYLOAD), 0) FROM {Table} t " +
-        $"WHERE {ClaimKey} <= {now} ORDER BY {ClaimKey} FOR UPDATE SKIP LOCKED";
+        $"WHERE {ClaimKey} <= {now} AND {HeadCheck("t")} ORDER BY {ClaimKey} FOR UPDATE SKIP LOCKED";
+
+    /// <summary>
+    /// ADR 0007 head check for the row aliased <paramref name="alias"/>: true for a row without a key, and for a keyed row only while
+    /// no row of its key with a lower sequence is pending or leased (due or not). The subquery is one probe of the ordering index,
+    /// kept as a per-row filter (NO_UNNEST) so the claim still streams rows in claim index order. Its unqualified columns are those
+    /// of its own alias <c>e</c>. It only reads, so <c>FOR UPDATE SKIP LOCKED</c> does not apply to it: it sees the committed rows of
+    /// the statement's read snapshot, including rows other sessions have locked.
+    /// </summary>
+    internal string HeadCheck(string alias) =>
+        $"({alias}.ORDERING_KEY IS NULL OR NOT EXISTS (SELECT {Hint("NO_UNNEST INDEX", "e", OrderingIndexName)} 1 FROM {Table} e " +
+        $"WHERE {OrderingKeyKey} = {alias}.ORDERING_KEY AND {OrderingSeqKey} < {alias}.ORDERING_SEQ))";
+
+    /// <summary>True while the key row aliased <paramref name="alias"/> has no pending or leased message (one ordering index probe).</summary>
+    internal string NoOpenMessage(string alias) =>
+        $"NOT EXISTS (SELECT {Hint("NO_UNNEST INDEX", "e", OrderingIndexName)} 1 FROM {Table} e WHERE {OrderingKeyKey} = {alias}.ORDERING_KEY)";
+
+    /// <summary>
+    /// The idle key cleanup cursor (ADR 0007): keys last used before <paramref name="cutoff"/> with no pending or leased message,
+    /// oldest first, hinted to the key table's idle index.
+    /// </summary>
+    internal string IdleKeyCandidates(string cutoff) =>
+        $"SELECT {Hint("INDEX", "k", KeysIdleIndexName)} ROWID FROM {KeysTable} k WHERE UPDATED_AT < {cutoff} AND {NoOpenMessage("k")} " +
+        "ORDER BY UPDATED_AT FOR UPDATE SKIP LOCKED";
 
     /// <summary>The retention cleanup cursor: delivered rows older than <paramref name="cutoff"/>, oldest first.</summary>
     internal string CleanupCandidates(string cutoff) =>
@@ -417,7 +649,10 @@ internal sealed class OracleOutboxSql
         $" ORDER BY {DeadKey} FOR UPDATE SKIP LOCKED";
 
     /// <summary>An optimizer hint for table alias <c>t</c>. Index names are upper-case letters, digits and underscores.</summary>
-    private static string Hint(string hint, string index) => $"/*+ {hint}(t {index}) */";
+    private static string Hint(string hint, string index) => Hint(hint, "t", index);
+
+    /// <summary>An optimizer hint for table alias <paramref name="alias"/>; <paramref name="hint"/> may start with argument-less hints.</summary>
+    private static string Hint(string hint, string alias, string index) => $"/*+ {hint}({alias} {index}) */";
 
     private string RequeueMany(string table, bool filterByType) =>
         $"""

@@ -30,8 +30,12 @@ outcome is recorded as Delivered or the message is dead-lettered. **Duplicates a
 
 Consumers must be idempotent. `OutboxMessage.Id` is the same on every attempt; use it as the deduplication key.
 
-There is **no ordering guarantee**. Claims are roughly ordered by due time, but concurrency within a process, several
-processes, and retries all reorder messages.
+There is **no ordering guarantee** for messages without an ordering key. Claims are roughly ordered by due time, but
+concurrency within a process, several processes, and retries all reorder messages.
+
+Messages that share an `OrderingKey` (0.4.0) are delivered one at a time, in the order their transactions committed. A
+message is not delivered until every earlier message with its key has been delivered or dead-lettered. See
+[ordering.md](ordering.md) and the "Per-key ordering" guarantees below.
 
 ## Guarantees and the tests that prove them
 
@@ -58,6 +62,7 @@ processes, and retries all reorder messages.
 | `transaction: null` auto-commits on the caller's connection | Conformance `Enqueue_without_transaction_autocommits_on_caller_connection` |
 | A data source you supply is never disposed; one DbRelay built is disposed with the container | PG provider `Caller_owned_data_source_is_not_disposed_with_the_service_provider`, `Owned_data_source_is_disposed_with_the_service_provider` |
 | Factory connections are opened by DbRelay; already-open ones are refused | SQL provider `Connection_factory_connections_are_opened_by_DbRelay_and_open_ones_are_refused` |
+| EF Core, Dapper and DbRelay share one connection and transaction, in either direction: all three writes commit together, or none of them is stored ([efcore.md](efcore.md)) | Integration `EntityFrameworkCoreTests.EF_Core_joins_the_application_transaction_that_Dapper_and_DbRelay_use`, `Dapper_and_DbRelay_join_a_transaction_that_EF_Core_started` (PostgreSQL, EF Core 10, net10.0 and later) |
 
 ### No transaction during delivery (invariant 3)
 
@@ -84,6 +89,7 @@ processes, and retries all reorder messages.
 |---|---|
 | A message whose worker process is killed mid-delivery stays Processing, is redelivered once the lease expires on the database clock (attempt 2) and ends Delivered | Integration `CrashRecoveryTests.Killed_worker_process_message_is_redelivered_after_lease_expiry` |
 | A message that kills its worker every time ends DeadLettered after `MaxAttempts`, and the final claim does not call the handler | Integration `CrashRecoveryTests.Message_that_kills_its_worker_every_time_ends_dead_lettered_after_MaxAttempts`; Unit `DispatcherTests.Crash_looping_messages_are_dead_lettered_without_delivery` |
+| **The application-level result (issue #10):** a consumer commits its effect and its process dies before the acknowledgement. The message is delivered again with the same ID, and an idempotent consumer, which records the ID in the same transaction as its effect, applies the effect once | Integration `CrashRecoveryTests.An_effect_committed_before_a_crash_is_applied_once_when_the_message_is_redelivered`; soak invariant "Effects: each delivered message's effect was applied exactly once"; sample `samples/IdempotentConsumer.Sample` |
 | Expired leases are reclaimed; claims count the attempt | Conformance `Claim_reclaims_messages_whose_lease_expired`, `Claim_marks_messages_processing_and_counts_the_attempt` |
 | Scheduled messages are not claimed early | Conformance `Claim_skips_messages_scheduled_in_the_future` |
 | Retry delays are applied by the database clock, inside `[d/2, d]`, and the next claim never happens before `available_at` | Integration `RetryScheduleTests.Fails_twice_then_succeeds_with_gaps_inside_the_jitter_bounds` |
@@ -153,6 +159,23 @@ processes, and retries all reorder messages.
 | Invalid options fail host startup | Unit `OptionsValidationTests.Invalid_options_fail_host_startup`, `Lease_must_be_at_least_twice_the_delivery_timeout` |
 | Retention deletes only delivered messages older than the retention | Conformance `DeleteDelivered_respects_retention_and_status` |
 
+### Per-key ordering (ADR 0007, 0.4.0)
+
+| Guarantee | Tests |
+|---|---|
+| Only the first Pending or Processing message of each key is claimable; a batch never holds two messages of one key; messages without a key are not held back | Conformance `Ordering_claims_only_the_first_pending_message_of_each_key` |
+| A message waiting for a retry holds back the rest of its key | Conformance `Ordering_a_message_waiting_for_a_retry_holds_back_its_key` |
+| A dead-lettered message releases its key | Conformance `Ordering_a_dead_lettered_message_releases_its_key` |
+| An expired lease or a release keeps the order | Conformance `Ordering_an_expired_lease_or_a_release_keeps_the_order` |
+| A scheduled keyed message holds back its key until it is due and delivered | Conformance `Ordering_a_scheduled_message_holds_back_its_key_until_it_is_due` |
+| The messages of one `EnqueueManyAsync` call are ordered in list order | Conformance `Ordering_EnqueueMany_orders_the_messages_of_one_call_in_list_order` |
+| Overlapping transactions for one key wait for each other and are ordered by commit; a rollback leaves no gap | Conformance `Ordering_overlapping_transactions_for_one_key_are_ordered_by_commit`, `Ordering_a_rolled_back_enqueue_leaves_no_gap_in_its_key` |
+| Concurrent workers deliver each key in order, one message at a time | Conformance `Ordering_concurrent_workers_deliver_each_key_in_order_one_at_a_time`; Integration `OrderingTests.Two_hosts_deliver_every_key_in_commit_order_with_retries_and_concurrent_producers` |
+| Key and sequence are stored and returned by claims, `GetAsync` and `QueryAsync` | Conformance `Ordering_key_and_sequence_are_stored_and_returned` |
+| Idle keys are removed only when no message of the key is Pending or Processing | Conformance `Ordering_DeleteIdleOrderingKeys_removes_only_keys_without_pending_or_processing_messages` |
+| A version 1 schema is upgraded in place, keeping every row | Provider upgrade tests, such as `PostgreSqlUpgradeTests.EnsureCreated_upgrades_a_version_1_schema_and_keeps_its_rows` |
+| A key is never silently ignored by a provider that cannot order | Unit `Ordering_key_is_validated_and_needs_a_store_that_supports_it` |
+
 ## Guarantees enforced by design, without a dedicated test
 
 Be precise about what is proven and what is only structural:
@@ -180,6 +203,11 @@ Be precise about what is proven and what is only structural:
 ## Operational consequences
 
 - **Idempotent consumers are mandatory.** Deduplicate on `OutboxMessage.Id`.
+  - When the effect is a database write, record the ID **in the same transaction as the effect**, behind a unique key, and
+    skip the effect when the ID is already there.
+  - A separate check before the work races with concurrent duplicates. A record written in another transaction is lost, or
+    leads to a double effect, when the process crashes between the two writes.
+  - [`samples/IdempotentConsumer.Sample`](../samples/IdempotentConsumer.Sample) shows the pattern.
 - **Handlers must honour their cancellation token.** A handler that outlives `LeaseDuration` creates duplicates.
 - **Keep secrets out of error text.** Exception messages and reasons are stored in `last_error` and logged (K11). For example,
   `FormatException` messages can contain the offending input value.

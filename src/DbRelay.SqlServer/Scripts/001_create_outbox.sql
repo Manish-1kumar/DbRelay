@@ -1,6 +1,8 @@
--- DbRelay SQL Server outbox schema, version 1 (SQL Server 2019+, Azure SQL).
+-- DbRelay SQL Server outbox schema, version 2 (SQL Server 2019+, Azure SQL).
 --
--- Idempotent: every statement only creates objects that do not exist yet. Nothing is ever dropped or altered.
+-- Idempotent and additive: every statement only adds an object or a nullable column that does not exist yet, or moves the
+-- recorded version forward. Nothing is ever dropped or rewritten, so the script is safe to run repeatedly. On an existing
+-- version 1 schema it adds the version 2 objects (ADR 0007) and keeps every row.
 -- {{schema}} and {{table}} are replaced with the configured SqlServerOutboxOptions.Schema and TableName
 -- (defaults: dbrelay and outbox_messages). IOutboxSchemaManager.GetCreateScript() returns this script with the names filled in.
 -- Batches are separated by GO, so the script can be run with sqlcmd or SSMS. Filtered indexes require
@@ -78,4 +80,48 @@ GO
 
 IF NOT EXISTS (SELECT 1 FROM [{{schema}}].[schema_version] WHERE [component] = N'outbox:{{table}}')
     INSERT INTO [{{schema}}].[schema_version] ([component], [version]) VALUES (N'outbox:{{table}}', 1);
+GO
+
+-- Version 2 (ADR 0007): per-key ordering.
+-- Adding a nullable column without a default changes only metadata (no row is rewritten); existing rows keep NULL, which
+-- means "no key". The ordering sequence is assigned at enqueue, in commit order per key.
+IF COL_LENGTH(N'[{{schema}}].[{{table}}]', N'ordering_key') IS NULL
+    ALTER TABLE [{{schema}}].[{{table}}] ADD [ordering_key] nvarchar(256) NULL;
+GO
+
+IF COL_LENGTH(N'[{{schema}}].[{{table}}]', N'ordering_seq') IS NULL
+    ALTER TABLE [{{schema}}].[{{table}}] ADD [ordering_seq] bigint NULL;
+GO
+
+-- Claim-side head check: the earlier Pending or Processing rows of a key. Queries must use the literal predicate
+-- [status] IN (0, 1) AND [ordering_key] IS NOT NULL to match the filter. On a large existing table this build blocks writes
+-- while it runs; to avoid that, create the index beforehand with the same name and definition plus WITH (ONLINE = ON) where
+-- the edition supports it, and this statement then skips it.
+IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE [object_id] = OBJECT_ID(N'[{{schema}}].[{{table}}]') AND [name] = N'ix_{{table}}_ordering')
+    CREATE NONCLUSTERED INDEX [ix_{{table}}_ordering] ON [{{schema}}].[{{table}}] ([ordering_key], [ordering_seq]) INCLUDE ([status])
+        WHERE [status] IN (0, 1) AND [ordering_key] IS NOT NULL;
+GO
+
+-- One row per ordering key. Enqueuing with a key locks the key's row until the enqueuing transaction ends and reserves the
+-- next sequence numbers, so concurrent transactions for one key get them in commit order.
+-- IGNORE_DUP_KEY: the first use of a key inserts its row, and two transactions can race to do so. With this option the
+-- loser's insert waits for the winner and is then discarded with an informational message (3604, severity 10) instead of
+-- failing with a duplicate key error, and the loser updates the winner's row. The alternative, a MERGE or UPDATE under
+-- HOLDLOCK, takes key-range locks that make a new key wait for every open transaction that added a nearby new key.
+IF OBJECT_ID(N'[{{schema}}].[{{table}}_keys]', N'U') IS NULL
+    CREATE TABLE [{{schema}}].[{{table}}_keys] (
+        [ordering_key] nvarchar(256) NOT NULL,
+        [last_seq]     bigint        NOT NULL,
+        [updated_at]   datetime2(3)  NOT NULL CONSTRAINT [df_{{table}}_keys_updated_at] DEFAULT (SYSUTCDATETIME()),
+        CONSTRAINT [pk_{{table}}_keys] PRIMARY KEY CLUSTERED ([ordering_key]) WITH (IGNORE_DUP_KEY = ON)
+    );
+GO
+
+-- Cleanup of keys that have been idle for longer than the retention period.
+IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE [object_id] = OBJECT_ID(N'[{{schema}}].[{{table}}_keys]') AND [name] = N'ix_{{table}}_keys_idle')
+    CREATE NONCLUSTERED INDEX [ix_{{table}}_keys_idle] ON [{{schema}}].[{{table}}_keys] ([updated_at]);
+GO
+
+UPDATE [{{schema}}].[schema_version] SET [version] = 2, [applied_at] = SYSUTCDATETIME()
+WHERE [component] = N'outbox:{{table}}' AND [version] < 2;
 GO

@@ -23,3 +23,18 @@ Results are re-sorted on the client by the pre-update `available_at`. Requeue of
 - The index hints make statements **fail** rather than degrade if a DBA drops a DbRelay index. This is documented in `docs/sqlserver.md`.
 - `FORCESEEK` was required in phase 2. Without it, the optimizer scanned the outbox for the join and blocked behind uncommitted enqueues.
 - **Parity:** PostgreSQL keeps its single statement (`WITH ... MATERIALIZED ... FOR UPDATE SKIP LOCKED`), which does not have this problem. Providers deliberately differ in SQL and behave identically, as the conformance suite verifies.
+
+## Amendment (ADR 0007, 2026-11-29)
+
+Per-key ordering changes phase 1 when keyed messages are Pending or Processing.
+
+- **The head check needs the key and sequence of each candidate.** Phase 1 reads the claim index without keeping locks,
+  reads each candidate's key with an explicit clustered seek, and takes `UPDLOCK` only on the candidates that pass the head
+  check.
+- **The obvious form was measured and rejected.** Applying the head check after an `UPDLOCK` scan kept a U lock on every
+  rejected row. With 6,000 messages waiting behind one key, a claim of 10 held 6,010 U locks and escalated to a table lock.
+  The chosen form holds 10.
+- **Phase 2 repeats the head check**, reading with `READCOMMITTEDLOCK` and never with `READPAST`, so it is the check that
+  decides what is claimed.
+- **Without keyed rows, phase 1 is unchanged.** Phase 2's extra predicate costs about 1 ms per claim of 100 on SQL Server
+  Express, for an eager spool.

@@ -7,6 +7,9 @@ internal sealed class OutboxAdmin : IOutboxAdmin
 {
     internal const int MaxSkip = 10_000;
 
+    /// <summary>The most destinations one backlog query returns (ADR 0008).</summary>
+    internal const int MaxDestinations = 1000;
+
     private readonly IOutboxStore _store;
 
     public OutboxAdmin(IOutboxStore store)
@@ -36,7 +39,28 @@ internal sealed class OutboxAdmin : IOutboxAdmin
             throw new ArgumentOutOfRangeException(nameof(query), status, "OutboxQuery.Status is not a valid status.");
         }
 
+        if (query.Destination is { Length: 0 })
+        {
+            // Oracle stores an empty string as NULL (K17), so "empty" would match differently by provider (ADR 0008).
+            throw new ArgumentException("OutboxQuery.Destination must not be empty. Use null for no filter.", nameof(query));
+        }
+
+        if (query.Destination is { Length: > OutboxLimits.MaxDestinationLength })
+        {
+            return Task.FromResult<IReadOnlyList<OutboxMessageDetails>>([]); // no stored destination can be longer
+        }
+
         return _store.QueryAsync(query, cancellationToken);
+    }
+
+    public Task<IReadOnlyList<OutboxDestinationBacklog>> GetDestinationBacklogAsync(int maxDestinations = 50, CancellationToken cancellationToken = default)
+    {
+        ArgumentOutOfRangeException.ThrowIfLessThan(maxDestinations, 1);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(maxDestinations, MaxDestinations);
+        return _store is IOutboxDestinationBacklogStore backlogStore
+            ? backlogStore.GetDestinationBacklogAsync(maxDestinations, cancellationToken)
+            : throw new NotSupportedException(
+                $"The configured storage provider ('{_store.GetType().FullName}') does not implement DbRelay.Storage.IOutboxDestinationBacklogStore.");
     }
 
     public Task<OutboxStatistics> GetStatisticsAsync(CancellationToken cancellationToken = default) =>

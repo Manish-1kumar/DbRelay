@@ -73,15 +73,16 @@ Future schema versions will ship as new, additive, numbered scripts recorded in 
 
 | Operation | Needs |
 |---|---|
-| Enqueue (your connection) | `USAGE` on the schema, `INSERT` on the outbox table |
-| Dispatcher, cleanup, admin, health check (DbRelay's data source) | `USAGE` on the schema; `SELECT, INSERT, UPDATE, DELETE` on the outbox table (`INSERT` only for `EnqueueStandaloneAsync`) |
-| `EnsureCreatedAsync` | `CREATE` on the database (or an existing schema you own), plus the right to create tables and indexes in it |
+| Enqueue (your connection) | `USAGE` on the schema, `INSERT` on the outbox table; with an `OrderingKey`, also `SELECT, INSERT, UPDATE` on the key table (`outbox_messages_keys`) |
+| Dispatcher, cleanup, admin, health check (DbRelay's data source) | `USAGE` on the schema; `SELECT, INSERT, UPDATE, DELETE` on the outbox table (`INSERT` only for `EnqueueStandaloneAsync`) and on the key table (idle-key cleanup and keyed `EnqueueStandaloneAsync`) |
+| `EnsureCreatedAsync` | `CREATE` on the database (or an existing schema you own), the right to create tables and indexes in it, and ownership of the outbox table to upgrade it from schema version 1 (`ALTER TABLE ... ADD COLUMN`) |
 
 A least-privilege setup, with the owner creating objects through migrations:
 
 ```sql
 GRANT USAGE ON SCHEMA dbrelay TO app_user;
 GRANT SELECT, INSERT, UPDATE, DELETE ON dbrelay.outbox_messages TO app_user;
+GRANT SELECT, INSERT, UPDATE, DELETE ON dbrelay.outbox_messages_keys TO app_user;
 ```
 
 The dispatcher, admin API and health check use the connection string or data source you give `UsePostgreSql`. Your enqueue

@@ -154,18 +154,6 @@ public sealed class MySqlReviewFollowUpTests(MySqlFixture fixture)
         }
     }
 
-    private static async Task<string> IsolationAsync(MySqlConnection connection)
-    {
-        try
-        {
-            return await connection.ExecuteScalarAsync<string>("SELECT @@session.transaction_isolation") ?? string.Empty;
-        }
-        catch (MySqlException)
-        {
-            return await connection.ExecuteScalarAsync<string>("SELECT @@session.tx_isolation") ?? string.Empty; // MariaDB before 11.1
-        }
-    }
-
     // ---- MY-02: a call larger than max_allowed_packet is rejected before it is sent ------------------------------------------
 
     [Fact]
@@ -256,6 +244,11 @@ public sealed class MySqlReviewFollowUpTests(MySqlFixture fixture)
             var ex = await Assert.ThrowsAsync<InvalidOperationException>(() => services.GetRequiredService<IOutboxSchemaManager>().EnsureCreatedAsync(Ct));
             Assert.Contains("does not have the shape", ex.Message, StringComparison.Ordinal);
             await Assert.ThrowsAsync<InvalidOperationException>(() => services.GetRequiredService<IOutboxStore>().CheckHealthAsync(Ct));
+
+            // The version 1 to 2 steps never alter a table that something else created.
+            await using var check = await fixture.OpenAsync();
+            Assert.Equal(2, await check.ExecuteScalarAsync<int>(
+                "SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = @schema AND TABLE_NAME = 'outbox_messages'", new { schema }));
         }
         finally
         {
@@ -263,8 +256,11 @@ public sealed class MySqlReviewFollowUpTests(MySqlFixture fixture)
         }
     }
 
-    [Fact]
-    public async Task The_health_check_fails_while_an_index_is_missing()
+    [Theory]
+    [InlineData("outbox_messages", "ix_outbox_messages_dead")]
+    [InlineData("outbox_messages", "ix_outbox_messages_ordering")]
+    [InlineData("outbox_messages_keys", "ix_outbox_messages_keys_idle")]
+    public async Task The_health_check_fails_while_an_index_is_missing(string table, string index)
     {
         RequireDatabase();
         var (services, schema) = await CreateAsync();
@@ -274,7 +270,7 @@ public sealed class MySqlReviewFollowUpTests(MySqlFixture fixture)
             var store = services.GetRequiredService<IOutboxStore>();
             await store.CheckHealthAsync(Ct);
             await using var connection = await fixture.OpenAsync();
-            await connection.ExecuteAsync($"ALTER TABLE {Quote(schema)}.outbox_messages DROP INDEX ix_outbox_messages_dead");
+            await connection.ExecuteAsync($"ALTER TABLE {Quote(schema)}.{Quote(table)} DROP INDEX {Quote(index)}");
             await Assert.ThrowsAsync<InvalidOperationException>(() => store.CheckHealthAsync(Ct));
         }
         finally

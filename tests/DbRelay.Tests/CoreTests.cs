@@ -562,6 +562,19 @@ public sealed class OutboxValidationTests : IDisposable
     }
 
     [Fact]
+    public async Task Ordering_key_is_validated_and_needs_a_store_that_supports_it()
+    {
+        await Assert.ThrowsAsync<ArgumentException>(() => Enqueue(new EnqueueOptions { OrderingKey = "" }));
+        await Assert.ThrowsAsync<ArgumentException>(() => Enqueue(new EnqueueOptions { OrderingKey = new string('k', 257) }));
+        await Assert.ThrowsAsync<ArgumentException>(() => Enqueue(new EnqueueOptions { OrderingKey = "a\0b" }));
+
+        // The in-memory test store does not implement IOrderedOutboxStore, so a valid key must be refused, never ignored.
+        var unsupported = await Assert.ThrowsAsync<NotSupportedException>(() => Enqueue(new EnqueueOptions { OrderingKey = new string('k', 256) }));
+        Assert.Contains("IOrderedOutboxStore", unsupported.Message, StringComparison.Ordinal);
+        await Assert.ThrowsAsync<NotSupportedException>(() => Outbox.EnqueueStandaloneAsync(new Mapped(1), new EnqueueOptions { OrderingKey = "order-1" }, Ct));
+    }
+
+    [Fact]
     public async Task Rejects_invalid_messages_and_options()
     {
         await Assert.ThrowsAsync<ArgumentNullException>(() => Outbox.EnqueueAsync<Mapped?>(_connection, null, null, null, Ct));

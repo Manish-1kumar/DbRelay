@@ -216,6 +216,13 @@ public sealed class SqlServerFixture : IAsyncLifetime
                     DECLARE @alter nvarchar(max) = N'ALTER DATABASE ' + QUOTENAME(@rcsi) + N' SET READ_COMMITTED_SNAPSHOT ON WITH ROLLBACK IMMEDIATE';
                     EXEC (@alter);
                 END;
+                -- SNAPSHOT transactions are allowed in the RCSI-off database, for the tests of callers at SNAPSHOT isolation. Its
+                -- READ COMMITTED stays locking.
+                IF (SELECT snapshot_isolation_state FROM sys.databases WHERE name = @database) = 0
+                BEGIN
+                    DECLARE @snapshot nvarchar(max) = N'ALTER DATABASE ' + QUOTENAME(@database) + N' SET ALLOW_SNAPSHOT_ISOLATION ON';
+                    EXEC (@snapshot);
+                END;
                 """,
                 new { database, rcsi = rcsiDatabase },
                 commandTimeout: 120);

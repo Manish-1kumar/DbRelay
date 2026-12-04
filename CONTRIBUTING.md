@@ -87,7 +87,7 @@ pauses. An open SSMS, Query editor or VS Code connection keeps it online. Do not
 | `tests/DbRelay.PostgreSql.Tests` | PostgreSQL provider tests plus the conformance suite |
 | `tests/DbRelay.SqlServer.Tests` | SQL Server provider tests plus the conformance suite (RCSI off and on) |
 | `tests/DbRelay.Oracle.Tests` | Oracle provider tests plus the conformance suite |
-| `tests/DbRelay.MySql.Tests` | MySQL and MariaDB provider tests plus the conformance suite |
+| `tests/DbRelay.MySql.Tests` | MySQL and MariaDB provider tests plus the conformance suite, and the `DbRelay.MariaDb` registration tests |
 | `tests/DbRelay.IntegrationTests` | Real hosts and real child processes against PostgreSQL: crash recovery, stale workers, database interruption, shutdown, retry schedule, security |
 | `tests/DbRelay.CrashWorker` | The child process the crash tests start and kill (not a test project) |
 

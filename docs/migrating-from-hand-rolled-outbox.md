@@ -135,8 +135,9 @@ Being honest about the trade-offs:
   `MessageType` or `Destination`.
 - **DbRelay's schema, not yours.** The table layout is fixed (documented in [postgres.md](postgres.md) and
   [sqlserver.md](sqlserver.md)). Custom columns are not supported; use headers instead.
-- **No ordering guarantee.** If your current outbox is a single-threaded loop that happens to preserve order, and you depend on
-  that, DbRelay is not yet a drop-in replacement. Per-key ordering is on the roadmap.
+- **No ordering by default.** If your current outbox is a single-threaded loop that happens to preserve order, and you depend
+  on that, give the messages that must stay in order an `OrderingKey` (0.4.0, [ordering.md](ordering.md)). Messages with the
+  same key are delivered one at a time, in commit order.
 
 ## Migration plan
 

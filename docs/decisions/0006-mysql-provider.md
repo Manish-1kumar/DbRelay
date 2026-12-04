@@ -103,6 +103,21 @@ One short transaction on a DbRelay connection, with no handler running (invarian
 - **The batched-acknowledgement and claim paths take two to three round trips** instead of one, inside short transactions.
 - **Aurora and RDS** are expected to behave like the engine versions they run, but stay listed as untested until verified.
 
+## Amendment (2026-11-30): a `DbRelay.MariaDb` package
+
+**Owner decision:** MariaDB users should find a package with their database's name. From 0.4.0, `DbRelay.MariaDb` is published
+next to `DbRelay.MySql`.
+
+- **It holds no provider code.** It depends on `DbRelay.MySql` and adds two extension methods, `UseMariaDb(connectionString,
+  ...)` and `UseMariaDb(Func<IServiceProvider, MySqlConnection>, ...)`, which call the matching `UseMySql` overload.
+- **The decision above stands.** There is one provider, and `DbRelay.MySql` remains the package for MySQL and still supports
+  MariaDB. Behaviour, SQL, schema and tests are shared.
+- **The options type stays `MySqlOutboxOptions`.** A second options type with the same three properties would only add a
+  mapping to keep in step.
+- **Rejected:** a separate MariaDB provider (duplicate code for the same SQL), and renaming `DbRelay.MySql` (it would break
+  0.3.0 installs).
+- **Tests:** `MariaDbRegistrationTests` in `tests/DbRelay.MySql.Tests`, which every MySQL and MariaDB CI job runs.
+
 ## Review follow-ups (2026-11-27)
 
 The independent review (CODE_REVIEW_REPORT.md, "MySQL provider review (ADR 0006)") found no Critical or High issues. The design

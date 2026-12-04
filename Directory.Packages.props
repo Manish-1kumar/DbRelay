@@ -45,6 +45,8 @@
     <PackageVersion Include="Microsoft.Extensions.Logging.Abstractions" Version="$(MicrosoftExtensionsLoggingAbstractionsVersion)" />
     <PackageVersion Include="Microsoft.Extensions.Diagnostics.HealthChecks" Version="$(MicrosoftExtensionsHealthChecksVersion)" />
     <PackageVersion Include="Npgsql" Version="10.0.4" />
+    <!-- Tests only (EntityFrameworkCoreTests, net10.0 and later): its Npgsql dependency matches the version above. -->
+    <PackageVersion Include="Npgsql.EntityFrameworkCore.PostgreSQL" Version="10.0.4" />
     <PackageVersion Include="Microsoft.Data.SqlClient" Version="7.1.2" />
     <PackageVersion Include="Oracle.ManagedDataAccess.Core" Version="23.26.401" />
     <PackageVersion Include="MySqlConnector" Version="2.6.2" />

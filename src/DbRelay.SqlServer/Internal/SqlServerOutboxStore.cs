@@ -7,8 +7,8 @@ using Microsoft.Data.SqlClient;
 
 namespace DbRelay.SqlServer.Internal;
 
-/// <summary>The SQL Server <see cref="IOutboxStore"/>.</summary>
-internal sealed class SqlServerOutboxStore : IOutboxStore, IOutboxBatchStore
+/// <summary>The SQL Server <see cref="IOutboxStore"/>, with the batch (ADR 0003) and per-key ordering (ADR 0007) capabilities.</summary>
+internal sealed class SqlServerOutboxStore : IOutboxStore, IOutboxBatchStore, IOrderedOutboxStore, IOutboxDestinationBacklogStore
 {
     /// <summary>Upper bound for intervals so <c>seconds</c> always fits DATEADD's <c>int</c> (about 54 years).</summary>
     private static readonly TimeSpan MaxInterval = TimeSpan.FromDays(20000);
@@ -82,11 +82,32 @@ internal sealed class SqlServerOutboxStore : IOutboxStore, IOutboxBatchStore
     /// 2100 parameters per request). With the caller's transaction, every statement runs in it. Without a transaction, a single
     /// statement is atomic on its own; when several are needed, they run in a transaction DbRelay begins and commits itself so that
     /// the call stays all-or-nothing. A caller-owned transaction is never committed, rolled back or disposed.
+    /// Records with an ordering key take <see cref="InsertKeyedAsync"/>; records without one are inserted exactly as before.
     /// </summary>
     private async Task InsertCoreAsync(SqlConnection connection, SqlTransaction? transaction, IReadOnlyList<OutboxRecord> records, CancellationToken cancellationToken)
     {
         if (records.Count == 0)
         {
+            return;
+        }
+
+        if (HasOrderingKey(records))
+        {
+            // ADR 0007: the key's row lock must last until the rows are committed, so a keyed insert, always several statements
+            // in one batch, runs in a transaction: the caller's, or one DbRelay begins and commits itself.
+            if (transaction is not null)
+            {
+                await InsertKeyedAsync(connection, transaction, records, cancellationToken).ConfigureAwait(false);
+                return;
+            }
+
+            var ownKeyed = (SqlTransaction)await connection.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
+            await using (ownKeyed.ConfigureAwait(false))
+            {
+                await InsertKeyedAsync(connection, ownKeyed, records, cancellationToken).ConfigureAwait(false);
+                await ownKeyed.CommitAsync(cancellationToken).ConfigureAwait(false);
+            }
+
             return;
         }
 
@@ -109,6 +130,88 @@ internal sealed class SqlServerOutboxStore : IOutboxStore, IOutboxBatchStore
             await own.CommitAsync(cancellationToken).ConfigureAwait(false);
         }
     }
+
+    /// <summary>True when any record has an ordering key. Rejects keys that a sized parameter would silently truncate.</summary>
+    private static bool HasOrderingKey(IReadOnlyList<OutboxRecord> records)
+    {
+        var keyed = false;
+        for (var i = 0; i < records.Count; i++)
+        {
+            if (records[i].OrderingKey is { } key)
+            {
+                if (key.Length > OutboxLimits.MaxOrderingKeyLength)
+                {
+                    throw new ArgumentException(
+                        $"OutboxRecord.OrderingKey must be at most {OutboxLimits.MaxOrderingKeyLength} characters.", nameof(records));
+                }
+
+                keyed = true;
+            }
+        }
+
+        return keyed;
+    }
+
+    /// <summary>
+    /// ADR 0007 keyed insert, in <paramref name="transaction"/>. Each statement of at most
+    /// <see cref="SqlServerOutboxSql.MaxKeyedInsertRowsPerStatement"/> rows locks its keys' rows in ordinal order, reserves their
+    /// next sequence numbers and inserts the rows (<see cref="SqlServerOutboxSql.GetKeyedInsert"/>), in one round trip. When the
+    /// call needs several statements and has several keys, every key is first locked in ordinal order
+    /// (<see cref="SqlServerOutboxSql.BuildLockKeys"/>), so the call takes its key locks in one consistent order. Statements run in
+    /// list order, so a key's sequence numbers follow list order across statements too.
+    /// </summary>
+    private async Task InsertKeyedAsync(SqlConnection connection, SqlTransaction transaction, IReadOnlyList<OutboxRecord> records, CancellationToken cancellationToken)
+    {
+        const int MaxRows = SqlServerOutboxSql.MaxKeyedInsertRowsPerStatement;
+        if (records.Count > MaxRows)
+        {
+            var keys = SqlServerOutboxSql.DistinctKeys(records, 0, records.Count);
+            if (keys.Length > 1)
+            {
+                for (var start = 0; start < keys.Length; start += SqlServerOutboxSql.MaxKeysPerLockStatement)
+                {
+                    var count = Math.Min(SqlServerOutboxSql.MaxKeysPerLockStatement, keys.Length - start);
+                    var lockCommand = _connections.CreateCommand(connection, _sql.BuildLockKeys(count), transaction);
+                    await using (lockCommand.ConfigureAwait(false))
+                    {
+                        for (var g = 0; g < count; g++)
+                        {
+                            AddOrderingKey(lockCommand.Parameters, g, keys[start + g]);
+                        }
+
+                        await lockCommand.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+                    }
+                }
+            }
+        }
+
+        for (var start = 0; start < records.Count; start += MaxRows)
+        {
+            var count = Math.Min(MaxRows, records.Count - start);
+            var layout = SqlServerOutboxSql.KeyedLayout.Create(records, start, count);
+            if (layout is null)
+            {
+                // No key in this statement's rows: the plain insert.
+                await InsertChunkAsync(connection, transaction, records, start, count, cancellationToken).ConfigureAwait(false);
+                continue;
+            }
+
+            var command = _connections.CreateCommand(connection, _sql.GetKeyedInsert(layout), transaction);
+            await using (command.ConfigureAwait(false))
+            {
+                AddInsertParameters(command.Parameters, records, start, count);
+                for (var g = 0; g < layout.Keys.Count; g++)
+                {
+                    AddOrderingKey(command.Parameters, g, layout.Keys[g]);
+                }
+
+                await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+            }
+        }
+    }
+
+    private static void AddOrderingKey(SqlParameterCollection parameters, int index, string key) =>
+        Add(parameters, "@k" + index.ToString(System.Globalization.CultureInfo.InvariantCulture), SqlDbType.NVarChar, OutboxLimits.MaxOrderingKeyLength, key);
 
     private async Task InsertChunksAsync(SqlConnection connection, SqlTransaction transaction, IReadOnlyList<OutboxRecord> records, CancellationToken cancellationToken)
     {
@@ -343,6 +446,40 @@ internal sealed class SqlServerOutboxStore : IOutboxStore, IOutboxBatchStore
         return total;
     }
 
+    /// <summary>
+    /// ADR 0007: deletes key rows that have been idle for longer than <paramref name="olderThan"/> (database clock), have no
+    /// Pending or Processing message, and are not locked by an enqueuing transaction, in statements of at most
+    /// <see cref="SqlServerOutboxSql.MaxRowsPerBulkStatement"/> rows.
+    /// </summary>
+    public async Task<int> DeleteIdleOrderingKeysAsync(TimeSpan olderThan, int maxCount, CancellationToken cancellationToken)
+    {
+        ArgumentOutOfRangeException.ThrowIfLessThan(olderThan, TimeSpan.Zero);
+        ArgumentOutOfRangeException.ThrowIfLessThan(maxCount, 1);
+
+        var olderThanMs = -ToMilliseconds(olderThan);
+        var total = 0;
+        while (total < maxCount)
+        {
+            var chunk = Math.Min(maxCount - total, SqlServerOutboxSql.MaxRowsPerBulkStatement);
+            var deleted = await ExecuteCountAsync(
+                _sql.DeleteIdleKeys,
+                parameters =>
+                {
+                    Add(parameters, "@max_count", SqlDbType.Int, 0, chunk);
+                    Add(parameters, "@older_than_ms", SqlDbType.BigInt, 0, olderThanMs);
+                },
+                cancellationToken).ConfigureAwait(false);
+
+            total += deleted;
+            if (deleted < chunk)
+            {
+                break;
+            }
+        }
+
+        return total;
+    }
+
     public Task<OutboxMessageDetails?> GetAsync(Guid messageId, CancellationToken cancellationToken) =>
         _connections.ExecuteAsync(
             async (connection, ct) =>
@@ -369,7 +506,8 @@ internal sealed class SqlServerOutboxStore : IOutboxStore, IOutboxBatchStore
             return Task.FromResult<IReadOnlyList<OutboxMessageDetails>>([]);
         }
 
-        var text = _sql.GetQuery(query.Status is not null, query.MessageType is not null, query.CreatedAfter is not null, query.CreatedBefore is not null);
+        var text = _sql.GetQuery(
+            query.Status is not null, query.MessageType is not null, query.CreatedAfter is not null, query.CreatedBefore is not null, query.Destination is not null);
 
         return _connections.ExecuteAsync<IReadOnlyList<OutboxMessageDetails>>(
             async (connection, ct) =>
@@ -396,6 +534,11 @@ internal sealed class SqlServerOutboxStore : IOutboxStore, IOutboxBatchStore
                     if (query.CreatedBefore is { } before)
                     {
                         AddDateTime(parameters, "@created_before", before.UtcDateTime, scale: 7);
+                    }
+
+                    if (query.Destination is { } destination)
+                    {
+                        Add(parameters, "@destination", SqlDbType.NVarChar, OutboxLimits.MaxDestinationLength, destination);
                     }
 
                     Add(parameters, "@skip", SqlDbType.Int, 0, query.Skip);
@@ -441,6 +584,34 @@ internal sealed class SqlServerOutboxStore : IOutboxStore, IOutboxBatchStore
                             OldestDueAge = reader.IsDBNull(4) ? null : TimeSpan.FromMilliseconds(Math.Max(0, reader.GetInt64(4))),
                         };
                     }
+                }
+            },
+            cancellationToken);
+
+    public Task<IReadOnlyList<OutboxDestinationBacklog>> GetDestinationBacklogAsync(int maxDestinations, CancellationToken cancellationToken) =>
+        _connections.ExecuteAsync<IReadOnlyList<OutboxDestinationBacklog>>(
+            async (connection, ct) =>
+            {
+                var command = _connections.CreateCommand(connection, _sql.DestinationBacklog);
+                await using (command.ConfigureAwait(false))
+                {
+                    Add(command.Parameters, "@max_destinations", SqlDbType.Int, 0, maxDestinations);
+                    var result = new List<OutboxDestinationBacklog>();
+                    var reader = await command.ExecuteReaderAsync(ct).ConfigureAwait(false);
+                    await using (reader.ConfigureAwait(false))
+                    {
+                        while (await reader.ReadAsync(ct).ConfigureAwait(false))
+                        {
+                            result.Add(new OutboxDestinationBacklog
+                            {
+                                Destination = reader.IsDBNull(0) ? null : reader.GetString(0),
+                                Due = reader.GetInt64(1),
+                                OldestDueAge = TimeSpan.FromMilliseconds(Math.Max(0, reader.GetInt64(2))),
+                            });
+                        }
+                    }
+
+                    return result;
                 }
             },
             cancellationToken);
@@ -501,7 +672,7 @@ internal sealed class SqlServerOutboxStore : IOutboxStore, IOutboxBatchStore
 
     // ---- Helpers -----------------------------------------------------------------------------------------------------
 
-    private const int DetailColumnCount = 18;
+    private const int DetailColumnCount = 20;
 
     private Task<int> ExecuteCountAsync(string sql, Action<SqlParameterCollection> addParameters, CancellationToken cancellationToken) =>
         _connections.ExecuteAsync(
@@ -570,6 +741,8 @@ internal sealed class SqlServerOutboxStore : IOutboxStore, IOutboxBatchStore
         DeadLetteredAt = GetNullableUtc(reader, 15),
         LastError = GetNullableString(reader, 16),
         LockedBy = GetNullableString(reader, 17),
+        OrderingKey = GetNullableString(reader, 18),
+        OrderingSequence = reader.IsDBNull(19) ? null : reader.GetInt64(19),
     };
 
     private static string? GetNullableString(SqlDataReader reader, int ordinal) => reader.IsDBNull(ordinal) ? null : reader.GetString(ordinal);

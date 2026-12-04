@@ -26,6 +26,15 @@
     </AssemblyAttribute>
   </ItemGroup>
 
+  <!-- EF Core 10 requires .NET 10, so the EF Core tests are built only for net10.0 and later. -->
+  <ItemGroup Condition="'$(TargetFramework)' == 'net10.0' or '$(TargetFramework)' == 'net11.0'">
+    <PackageReference Include="Npgsql.EntityFrameworkCore.PostgreSQL" />
+  </ItemGroup>
+
+  <ItemGroup Condition="'$(TargetFramework)' != 'net10.0' and '$(TargetFramework)' != 'net11.0'">
+    <Compile Remove="EntityFrameworkCoreTests.cs" />
+  </ItemGroup>
+
   <ItemGroup>
     <!-- K13: per-test schema names and the stale-schema sweep. -->
     <Compile Include="..\Shared\TestSchemaNames.cs" Link="Shared\TestSchemaNames.cs" />

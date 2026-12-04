@@ -45,7 +45,20 @@ switch (mode)
 
         break;
 
+    case "ordering":
+        // ordering <provider> [backlog] [batch] [claims] [output.md]: claim latency with and without a stuck ordering key (ADR 0007).
+        int Arg(int i, int fallback) => args.Length > i ? int.Parse(args[i], System.Globalization.CultureInfo.InvariantCulture) : fallback;
+        var ordering = await OrderingClaimBenchmark.RunAsync(
+            Enum.Parse<Provider>(args.Length > 1 ? args[1] : "PostgreSql"), Arg(2, 10_000), Arg(3, 100), Arg(4, 50));
+        if (args.Length > 5)
+        {
+            await File.AppendAllTextAsync(args[5], ordering);
+        }
+
+        Console.WriteLine(ordering);
+        break;
+
     default:
-        Console.WriteLine("Modes: enqueue | throughput <PostgreSql|SqlServer> [messages] [output.md]");
+        Console.WriteLine("Modes: enqueue | throughput <PostgreSql|SqlServer> [messages] [output.md] | ordering <PostgreSql|SqlServer> [backlog] [batch] [claims] [output.md]");
         break;
 }

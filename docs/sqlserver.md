@@ -115,12 +115,13 @@ Operational consequences:
 
 | Operation | Needs |
 |---|---|
-| Enqueue (your connection) | `INSERT` on the outbox table |
-| Dispatcher, cleanup, admin, health check | `SELECT, INSERT, UPDATE, DELETE` on the outbox table |
-| `EnsureCreatedAsync` | `CREATE SCHEMA` (if the schema does not exist), `CREATE TABLE`, `ALTER` on the schema, and `SELECT, INSERT` on `schema_version` |
+| Enqueue (your connection) | `INSERT` on the outbox table; with an `OrderingKey`, also `SELECT, INSERT, UPDATE` on the key table (`outbox_messages_keys`) |
+| Dispatcher, cleanup, admin, health check | `SELECT, INSERT, UPDATE, DELETE` on the outbox table and on the key table |
+| `EnsureCreatedAsync` | `CREATE SCHEMA` (if the schema does not exist), `CREATE TABLE`, `ALTER` on the schema, and `SELECT, INSERT, UPDATE` on `schema_version` (the upgrade to version 2 adds columns, an index and the key table) |
 
 ```sql
 GRANT SELECT, INSERT, UPDATE, DELETE ON [dbrelay].[outbox_messages] TO [app_user];
+GRANT SELECT, INSERT, UPDATE, DELETE ON [dbrelay].[outbox_messages_keys] TO [app_user];
 ```
 
 ## Connections and transactions
@@ -134,6 +135,20 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON [dbrelay].[outbox_messages] TO [app_user
 - **`EnqueueManyAsync` with no transaction and more than 200 messages** needs several statements. To stay all-or-nothing,
   DbRelay then begins and commits **its own** transaction on your connection (K9). If your connection is enlisted in an
   ambient `TransactionScope`, pass an explicit transaction or keep batches at 200 or fewer.
+- **An enqueue with an `OrderingKey` and no transaction** also runs in DbRelay's own short transaction on your connection,
+  because the key lock and the insert must commit together (K9). The same `TransactionScope` advice applies.
+- **Ordering keys.**
+  - The key table's primary key uses `IGNORE_DUP_KEY = ON`, so two transactions that use a new key at the same time never
+    fail with a duplicate-key error. The second one waits, then continues.
+  - Keys are compared with the column's collation. On the default case-insensitive collation, `Order-1` and `order-1` are
+    the same key. That makes ordering stricter, never wrong.
+  - **Under `SNAPSHOT` isolation**, two transactions that use one key at the same time can fail. Retry the transaction in
+    both cases:
+    - Error 3960, an update conflict: another transaction changed the key's row after your snapshot began.
+    - Error 51001: another transaction created the key after your snapshot began, so DbRelay cannot reserve its sequence
+      numbers.
+  - **DbRelay's own short transaction**, for a keyed enqueue without a transaction, runs at your session's current isolation
+    level. DbRelay does not change it, because the setting would stay on your connection afterwards.
 - Wrapped connections (for example MiniProfiler's `ProfiledDbConnection`) are rejected (K10). Pass the inner `SqlConnection`
   and `SqlTransaction`.
 - Statistics (`GetStatisticsAsync`, gauges, threshold health checks) read with `READPAST`, so rows locked at that instant are

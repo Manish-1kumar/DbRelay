@@ -10,7 +10,7 @@ namespace DbRelay.Tests.Fakes;
 /// An in-memory <see cref="IOutboxStore"/> following the SPI semantics (lock-token guards, lease visibility), with failure injection.
 /// Used to unit-test the dispatcher without a database. It does not model transactions.
 /// </summary>
-public sealed class InMemoryOutboxStore : IOutboxStore, IOutboxBatchStore
+public class InMemoryOutboxStore : IOutboxStore, IOutboxBatchStore
 {
     /// <summary>Number of batched "delivered" calls and their sizes (ADR 0003), for asserting that batching happens.</summary>
     public ConcurrentQueue<int> DeliveredBatchSizes { get; } = new();
@@ -141,7 +141,7 @@ public sealed class InMemoryOutboxStore : IOutboxStore, IOutboxBatchStore
         return Task.CompletedTask;
     }
 
-    public Guid Add(string text = "payload", int attemptCount = 0, string messageType = "test.message")
+    public Guid Add(string text = "payload", int attemptCount = 0, string messageType = "test.message", string? destination = null)
     {
         var record = new OutboxRecord
         {
@@ -149,6 +149,7 @@ public sealed class InMemoryOutboxStore : IOutboxStore, IOutboxBatchStore
             MessageType = messageType,
             Payload = System.Text.Encoding.UTF8.GetBytes(text),
             ContentType = "text/plain",
+            Destination = destination,
         };
         InsertStandaloneAsync([record], CancellationToken.None).GetAwaiter().GetResult();
         lock (_gate)
@@ -293,6 +294,23 @@ public sealed class InMemoryOutboxStore : IOutboxStore, IOutboxBatchStore
             }
 
             return Task.FromResult<IReadOnlyList<OutboxMessageDetails>>(rows.Skip(query.Skip).Take(query.Take).Select(r => r.ToDetails()).ToList());
+        }
+    }
+
+    /// <summary>ADR 0008 semantics, for <see cref="InMemoryOutboxStoreWithDestinations"/>: due rows grouped by destination, oldest first.</summary>
+    public IReadOnlyList<OutboxDestinationBacklog> ComputeDestinationBacklog(int maxDestinations)
+    {
+        lock (_gate)
+        {
+            var now = _time.GetUtcNow();
+            return _rows.Values
+                .Where(r => r.Status is OutboxMessageStatus.Pending or OutboxMessageStatus.Processing && r.AvailableAt <= now)
+                .GroupBy(r => r.Record.Destination, StringComparer.Ordinal)
+                .Select(g => (Destination: g.Key, Due: g.LongCount(), Oldest: g.Min(r => r.AvailableAt)))
+                .OrderBy(g => g.Oldest)
+                .Take(maxDestinations)
+                .Select(g => new OutboxDestinationBacklog { Destination = g.Destination, Due = g.Due, OldestDueAge = now - g.Oldest })
+                .ToList();
         }
     }
 

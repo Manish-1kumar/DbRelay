@@ -120,9 +120,27 @@ public sealed class MySqlProviderTests(MySqlFixture fixture)
         Assert.Equal("`billing`.`outbox`", new MySqlOutboxSql("billing", "outbox").Table);
 
         var sql = new MySqlOutboxSql("s", "t" + new string('x', 62));
-        string[] names = [sql.ClaimIndexName, sql.CleanupIndexName, sql.DeadIndexName];
+        string[] names = [sql.ClaimIndexName, sql.CleanupIndexName, sql.DeadIndexName, sql.OrderingIndexName, sql.KeysTableName, sql.KeysIdleIndexName];
         Assert.All(names, n => Assert.InRange(n.Length, 1, 64));
         Assert.Equal(names.Length, names.Distinct(StringComparer.Ordinal).Count());
+    }
+
+    [Fact]
+    public void Every_derived_name_fits_the_identifier_limit_with_the_longest_allowed_table_name()
+    {
+        var table = "t" + new string('x', 57); // 58 characters, the registration limit
+        var sql = new MySqlOutboxSql("s", table);
+
+        // Tables, indexes and the generated CHECK constraint name, all within MySQL's 64 characters.
+        Assert.Equal(table + "_keys", sql.KeysTableName); // not shortened: 63 characters
+        Assert.Equal(64, (table + "_chk_1").Length);
+        string[] indexes = [sql.ClaimIndexName, sql.CleanupIndexName, sql.DeadIndexName, sql.OrderingIndexName, sql.KeysIdleIndexName];
+        Assert.All(indexes, n => Assert.InRange(n.Length, 1, 64));
+        Assert.Equal(indexes.Length, indexes.Distinct(StringComparer.Ordinal).Count());
+
+        // Generated columns have fixed names.
+        Assert.All(new[] { "claim_at", "cleanup_at", "dead_at", "head_key" }, c => Assert.Contains(c + " ", sql.CreateScript, StringComparison.Ordinal));
+        Assert.Equal("`s`.`" + table + "_keys`", sql.Keys);
     }
 
     [Fact]
@@ -132,8 +150,51 @@ public sealed class MySqlProviderTests(MySqlFixture fixture)
         Assert.DoesNotContain("{{", script, StringComparison.Ordinal);
         Assert.Contains("CREATE TABLE IF NOT EXISTS `billing`.`outbox`", script, StringComparison.Ordinal);
         Assert.Contains("KEY `ix_outbox_claim` (claim_at, status)", script, StringComparison.Ordinal);
+        Assert.Contains("KEY `ix_outbox_ordering` (head_key, ordering_seq)", script, StringComparison.Ordinal);
+        Assert.Contains("CREATE TABLE IF NOT EXISTS `billing`.`outbox_keys`", script, StringComparison.Ordinal);
+        Assert.Contains("KEY `ix_outbox_keys_idle` (updated_at)", script, StringComparison.Ordinal);
+        Assert.Contains("VALUES ('outbox:outbox', 2, UTC_TIMESTAMP(6))", script, StringComparison.Ordinal);
         Assert.DoesNotContain("DROP ", script, StringComparison.OrdinalIgnoreCase);
-        Assert.DoesNotContain("ALTER ", script, StringComparison.OrdinalIgnoreCase);
+
+        // Version 2 is additive (ADR 0007): the only ALTER statements are the four guarded upgrade steps, and each only adds.
+        var statements = string.Join('\n', script.Split('\n').Where(line => !line.TrimStart().StartsWith("--", StringComparison.Ordinal)));
+        var alters = System.Text.RegularExpressions.Regex.Matches(statements, @"\bALTER\b[^']*", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+        Assert.Equal(4, alters.Count);
+        Assert.All(alters, a => Assert.StartsWith("ALTER TABLE `billing`.`outbox` ADD ", a.Value, StringComparison.Ordinal));
+        Assert.Single(System.Text.RegularExpressions.Regex.Matches(statements, @"\bUPDATE\b[^;]*;", System.Text.RegularExpressions.RegexOptions.IgnoreCase));
+        Assert.Contains("SET version = 2, applied_at = UTC_TIMESTAMP(6) WHERE component = 'outbox:outbox' AND version < 2", script, StringComparison.Ordinal);
+
+        // No semicolon inside a comment, so tools that split the script into statements themselves split it correctly.
+        Assert.DoesNotContain(script.Split('\n'), line => line.TrimStart().StartsWith("--", StringComparison.Ordinal) && line.Contains(';', StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void EnsureCreated_runs_the_scripts_upgrade_steps_itself_without_user_variables()
+    {
+        var sql = new MySqlOutboxSql("billing", "outbox");
+
+        // The script's four guarded steps, read into a check and a statement each.
+        Assert.Equal(4, sql.UpgradeSteps.Count);
+        Assert.Equal(
+            [
+                "ALTER TABLE `billing`.`outbox` ADD COLUMN ordering_key VARCHAR(256) NULL",
+                "ALTER TABLE `billing`.`outbox` ADD COLUMN ordering_seq BIGINT NULL",
+                "ALTER TABLE `billing`.`outbox` ADD COLUMN head_key VARCHAR(256) AS (CASE WHEN status IN (0, 1) THEN ordering_key END) VIRTUAL",
+                "ALTER TABLE `billing`.`outbox` ADD INDEX `ix_outbox_ordering` (head_key, ordering_seq)",
+            ],
+            sql.UpgradeSteps.Select(s => s.Statement));
+        Assert.All(sql.UpgradeSteps, s => Assert.StartsWith("SELECT EXISTS (SELECT 1 FROM information_schema.", s.ExistsQuery, StringComparison.Ordinal));
+        Assert.All(sql.UpgradeSteps, s => Assert.Contains("TABLE_SCHEMA = 'billing' AND TABLE_NAME = 'outbox'", s.ExistsQuery, StringComparison.Ordinal));
+        Assert.Contains("TABLE_SCHEMA = DATABASE()", new MySqlOutboxSql(null, "outbox").UpgradeSteps[0].ExistsQuery, StringComparison.Ordinal);
+
+        // What EnsureCreatedAsync runs as script text has no user variable, so MySqlConnector needs no AllowUserVariables.
+        Assert.DoesNotContain("@", sql.CreateScriptBeforeUpgrade, StringComparison.Ordinal);
+        Assert.DoesNotContain("@", sql.CreateScriptAfterUpgrade, StringComparison.Ordinal);
+        Assert.Contains("CREATE TABLE IF NOT EXISTS `billing`.`outbox` (", sql.CreateScriptBeforeUpgrade, StringComparison.Ordinal);
+        Assert.EndsWith("COLLATE = utf8mb4_bin;", sql.CreateScriptBeforeUpgrade, StringComparison.Ordinal);
+        Assert.DoesNotContain("ALTER", sql.CreateScriptBeforeUpgrade + sql.CreateScriptAfterUpgrade, StringComparison.Ordinal);
+        Assert.Contains("CREATE TABLE IF NOT EXISTS `billing`.`outbox_keys` (", sql.CreateScriptAfterUpgrade, StringComparison.Ordinal);
+        Assert.Contains("INSERT IGNORE INTO `billing`.`dbrelay_schema_version`", sql.CreateScriptAfterUpgrade, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -141,9 +202,46 @@ public sealed class MySqlProviderTests(MySqlFixture fixture)
     {
         var sql = new MySqlOutboxSql(null, "outbox_messages");
         Assert.Throws<ArgumentOutOfRangeException>(() => sql.GetInsert(OutboxLimits.MaxEnqueueBatchSize + 1));
+        Assert.Throws<ArgumentOutOfRangeException>(() => sql.GetKeyedInsert(1, OutboxLimits.MaxEnqueueBatchSize + 1));
+        Assert.Throws<ArgumentOutOfRangeException>(() => sql.GetKeyedInsert(0, 1));
+        Assert.Throws<ArgumentOutOfRangeException>(() => sql.GetKeyedInsert(3, 2));
         Assert.True(OutboxLimits.MaxEnqueueBatchSize * 10 <= 65535, "MySQL allows at most 65,535 placeholders per statement.");
+        Assert.True((OutboxLimits.MaxEnqueueBatchSize * 13) + (2 * OutboxLimits.MaxEnqueueBatchSize) <= 65535, "A keyed insert has 13 per row and 2 per key.");
         Assert.Equal(128, MySqlOutboxSql.BucketFor(100));
         Assert.Equal(OutboxLimits.MaxClaimBatchSize, MySqlOutboxSql.BucketFor(OutboxLimits.MaxClaimBatchSize));
+        Assert.Equal(MySqlOutboxSql.MaxKeysPerDelete, MySqlOutboxSql.BucketFor(MySqlOutboxSql.MaxKeysPerDelete));
+    }
+
+    [Fact]
+    public void Keyed_statements_have_the_expected_shape()
+    {
+        var sql = new MySqlOutboxSql("billing", "outbox");
+
+        // One upsert per key, then the rows; no deprecated VALUES() and no MySQL-only row alias, so MariaDB runs the same text.
+        var insert = sql.GetKeyedInsert(2, 3);
+        Assert.Equal(3, insert.Split("; ").Length);
+        Assert.Contains("ON DUPLICATE KEY UPDATE last_seq = last_seq + @n0, updated_at = UTC_TIMESTAMP(6)", insert, StringComparison.Ordinal);
+        Assert.Contains("ON DUPLICATE KEY UPDATE last_seq = last_seq + @n1, updated_at = UTC_TIMESTAMP(6)", insert, StringComparison.Ordinal);
+        Assert.DoesNotContain("VALUES(", insert, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain(") AS new", insert, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("(SELECT k.last_seq FROM `billing`.`outbox_keys` AS k WHERE k.ordering_key = @ks2) - @os2)", insert, StringComparison.Ordinal);
+        Assert.Same(sql.GetKeyedInsert(1, 5), sql.GetKeyedInsert(1, 5)); // cached
+
+        // Unkeyed claims keep the version 1 lease statement; keyed ones add the head re-check through a materialized UNION.
+        Assert.DoesNotContain("ordering", sql.GetClaimUpdate(4), StringComparison.Ordinal);
+        var keyed = sql.GetClaimUpdate(4, 2);
+        Assert.StartsWith(sql.GetClaimUpdate(4), keyed, StringComparison.Ordinal);
+        Assert.Contains(" AND id NOT IN (SELECT b.id FROM (SELECT UNHEX(@c0) AS id FROM `billing`.`outbox` AS e FORCE INDEX (`ix_outbox_ordering`) WHERE e.head_key = @k0 AND e.ordering_seq < @s0 UNION ", keyed, StringComparison.Ordinal);
+        Assert.EndsWith("WHERE e.head_key = @k1 AND e.ordering_seq < @s1) AS b)", keyed, StringComparison.Ordinal);
+
+        Assert.Contains("FORCE INDEX (`ix_outbox_claim`)", sql.ClaimCandidates, StringComparison.Ordinal);
+        Assert.Contains("NOT EXISTS (SELECT 1 FROM `billing`.`outbox` AS e FORCE INDEX (`ix_outbox_ordering`)", sql.ClaimCandidates, StringComparison.Ordinal);
+        Assert.EndsWith("FOR UPDATE SKIP LOCKED", sql.SelectIdleKeys, StringComparison.Ordinal);
+        // Review KO-01: the delete re-checks that each locked key is still idle.
+        Assert.Equal(
+            "DELETE FROM `billing`.`outbox_keys` WHERE ordering_key IN (@k0, @k1) " +
+            "AND NOT EXISTS (SELECT 1 FROM `billing`.`outbox` AS m FORCE INDEX (`ix_outbox_ordering`) WHERE m.head_key = `billing`.`outbox_keys`.ordering_key)",
+            sql.GetDeleteKeys(2));
     }
 
     // ---- Schema creation ----------------------------------------------------------------------------------------------
@@ -174,10 +272,16 @@ public sealed class MySqlProviderTests(MySqlFixture fixture)
                 var indexes = (await connection.QueryAsync<string>(
                     "SELECT DISTINCT INDEX_NAME FROM information_schema.STATISTICS WHERE TABLE_SCHEMA = @schema AND TABLE_NAME = 'outbox_messages' ORDER BY INDEX_NAME",
                     new { schema })).ToArray();
-                Assert.Equal(["PRIMARY", "ix_outbox_messages_claim", "ix_outbox_messages_cleanup", "ix_outbox_messages_dead"], indexes.Order(StringComparer.Ordinal));
+                Assert.Equal(
+                    ["PRIMARY", "ix_outbox_messages_claim", "ix_outbox_messages_cleanup", "ix_outbox_messages_dead", "ix_outbox_messages_ordering"],
+                    indexes.Order(StringComparer.Ordinal));
+                var keyIndexes = (await connection.QueryAsync<string>(
+                    "SELECT DISTINCT INDEX_NAME FROM information_schema.STATISTICS WHERE TABLE_SCHEMA = @schema AND TABLE_NAME = 'outbox_messages_keys' ORDER BY INDEX_NAME",
+                    new { schema })).ToArray();
+                Assert.Equal(["PRIMARY", "ix_outbox_messages_keys_idle"], keyIndexes.Order(StringComparer.Ordinal));
                 var version = await connection.ExecuteScalarAsync<int>(
                     $"SELECT version FROM {Quote(schema)}.dbrelay_schema_version WHERE component = 'outbox:outbox_messages'");
-                Assert.Equal(1, version);
+                Assert.Equal(2, version);
             }
             finally
             {
@@ -212,6 +316,15 @@ public sealed class MySqlProviderTests(MySqlFixture fixture)
             await using var connection = await fixture.OpenAsync();
             var versions = await connection.ExecuteScalarAsync<int>($"SELECT COUNT(*) FROM {Quote(schema)}.dbrelay_schema_version");
             Assert.Equal(2, versions);
+
+            // Each outbox table has its own key table; the long one's name is <table>_keys, 63 characters, not shortened.
+            var tables = (await connection.QueryAsync<string>(
+                "SELECT TABLE_NAME FROM information_schema.TABLES WHERE TABLE_SCHEMA = @schema", new { schema })).Order(StringComparer.Ordinal).ToArray();
+            Assert.Equal(new[] { "dbrelay_schema_version", "outbox_a", "outbox_a_keys", longTable, longTable + "_keys" }.Order(StringComparer.Ordinal), tables);
+
+            // Keys work on both tables, independently.
+            var keyed = await second.GetRequiredService<IOutbox>().EnqueueStandaloneAsync(new TestMessage("k"), new EnqueueOptions { OrderingKey = "K" }, Ct);
+            Assert.Equal(1L, (await second.GetRequiredService<IOutboxAdmin>().GetAsync(keyed, Ct))!.OrderingSequence);
         }
         finally
         {
@@ -414,6 +527,81 @@ public sealed class MySqlProviderTests(MySqlFixture fixture)
             AssertUses(statistics, sql.ClaimIndexName);
             AssertUses(statistics, sql.CleanupIndexName);
             AssertUses(statistics, sql.DeadIndexName);
+        }
+        finally
+        {
+            await DropSchemaAsync(fixture, schema);
+        }
+    }
+
+    [Fact]
+    public async Task Ordering_statements_use_the_ordering_and_key_indexes()
+    {
+        RequireDatabase();
+        var (services, schema) = await CreateAsync();
+        await using var _ = services;
+        try
+        {
+            var sql = new MySqlOutboxSql(schema, "outbox_messages");
+            await using var connection = await fixture.OpenAsync();
+
+            // 9,999 keyed rows over 50 keys: every fifth row pending (10 keys with about 200 each), the rest delivered. 1,050 key rows,
+            // all idle for a day.
+            const string Numbers =
+                """
+                (SELECT a.d + b.d * 10 + c.d * 100 + d.d * 1000 AS i
+                 FROM (SELECT 0 AS d UNION ALL SELECT 1 UNION ALL SELECT 2 UNION ALL SELECT 3 UNION ALL SELECT 4 UNION ALL SELECT 5 UNION ALL SELECT 6 UNION ALL SELECT 7 UNION ALL SELECT 8 UNION ALL SELECT 9) a,
+                      (SELECT 0 AS d UNION ALL SELECT 1 UNION ALL SELECT 2 UNION ALL SELECT 3 UNION ALL SELECT 4 UNION ALL SELECT 5 UNION ALL SELECT 6 UNION ALL SELECT 7 UNION ALL SELECT 8 UNION ALL SELECT 9) b,
+                      (SELECT 0 AS d UNION ALL SELECT 1 UNION ALL SELECT 2 UNION ALL SELECT 3 UNION ALL SELECT 4 UNION ALL SELECT 5 UNION ALL SELECT 6 UNION ALL SELECT 7 UNION ALL SELECT 8 UNION ALL SELECT 9) c,
+                      (SELECT 0 AS d UNION ALL SELECT 1 UNION ALL SELECT 2 UNION ALL SELECT 3 UNION ALL SELECT 4 UNION ALL SELECT 5 UNION ALL SELECT 6 UNION ALL SELECT 7 UNION ALL SELECT 8 UNION ALL SELECT 9) d) n
+                """;
+            await connection.ExecuteAsync(
+                $"""
+                INSERT INTO {sql.Table} (id, message_type, payload, content_type, status, attempt_count, created_at, scheduled_at, available_at, delivered_at, ordering_key, ordering_seq)
+                SELECT UNHEX(REPLACE(UUID(), '-', '')), 'plan.test', 0x7B7D, 'application/json', CASE WHEN n.i % 5 = 0 THEN 0 ELSE 2 END, 1,
+                       UTC_TIMESTAMP(6) - INTERVAL n.i SECOND, UTC_TIMESTAMP(6) - INTERVAL n.i SECOND, UTC_TIMESTAMP(6) - INTERVAL n.i SECOND,
+                       CASE WHEN n.i % 5 = 0 THEN NULL ELSE UTC_TIMESTAMP(6) - INTERVAL n.i SECOND END,
+                       CONCAT('key-', n.i % 50), n.i
+                FROM {Numbers}
+                WHERE n.i BETWEEN 1 AND 9999
+                """);
+            await connection.ExecuteAsync(
+                $"""
+                INSERT INTO {sql.Keys} (ordering_key, last_seq, updated_at)
+                SELECT CASE WHEN n.i < 50 THEN CONCAT('key-', n.i) ELSE CONCAT('idle-', n.i) END, 10000, UTC_TIMESTAMP(6) - INTERVAL 1 DAY
+                FROM {Numbers}
+                WHERE n.i < 1050
+                """);
+            await connection.ExecuteAsync($"ANALYZE TABLE {sql.Table}");
+            await connection.ExecuteAsync($"ANALYZE TABLE {sql.Keys}");
+
+            var claim = await PlanAsync(connection, sql.ClaimCandidates.Replace("@batch_size", "50", StringComparison.Ordinal));
+            AssertUses(claim, sql.ClaimIndexName);
+            AssertUses(claim, sql.OrderingIndexName);
+
+            var idle = await PlanAsync(
+                connection, sql.SelectIdleKeys.Replace("@older_than_us", "1", StringComparison.Ordinal).Replace("@max_count", "50", StringComparison.Ordinal));
+            AssertUses(idle, sql.KeysIdleIndexName);
+            AssertUses(idle, sql.OrderingIndexName);
+
+            // The lease with the head re-check, for two keyed candidates with earlier pending rows (key-5 seq 55, key-10 seq 60).
+            var first = await connection.ExecuteScalarAsync<string>($"SELECT HEX(id) FROM {sql.Table} WHERE ordering_key = 'key-5' AND ordering_seq = 55");
+            var second = await connection.ExecuteScalarAsync<string>($"SELECT HEX(id) FROM {sql.Table} WHERE ordering_key = 'key-10' AND ordering_seq = 60");
+            var lease = sql.GetClaimUpdate(2, 2)
+                .Replace("@i0", $"'{first}'", StringComparison.Ordinal).Replace("@i1", $"'{second}'", StringComparison.Ordinal)
+                .Replace("@c0", $"'{first}'", StringComparison.Ordinal).Replace("@c1", $"'{second}'", StringComparison.Ordinal)
+                .Replace("@k0", "'key-5'", StringComparison.Ordinal).Replace("@k1", "'key-10'", StringComparison.Ordinal)
+                .Replace("@s0", "55", StringComparison.Ordinal).Replace("@s1", "60", StringComparison.Ordinal)
+                .Replace("@lock_token", $"'{Hex(Guid.NewGuid())}'", StringComparison.Ordinal)
+                .Replace("@worker_id", "'w'", StringComparison.Ordinal).Replace("@lease_us", "1", StringComparison.Ordinal);
+            var leasePlan = await PlanAsync(connection, lease);
+            Assert.True(leasePlan.Contains("key=PRIMARY", StringComparison.Ordinal), $"Expected the primary key:\n{leasePlan}");
+            Assert.True(leasePlan.Contains("table=e type=", StringComparison.Ordinal) && leasePlan.Contains("key=" + sql.OrderingIndexName, StringComparison.Ordinal), $"Expected the ordering index:\n{leasePlan}");
+
+            // Derived tables and their UNION result are scanned in memory (table=<...>); no base table is scanned whole.
+            Assert.All(
+                leasePlan.Split('\n').Where(line => !line.StartsWith("table=<", StringComparison.Ordinal)),
+                line => Assert.False(line.Contains("type=ALL", StringComparison.Ordinal), "The plan scans a whole table:\n" + leasePlan));
         }
         finally
         {

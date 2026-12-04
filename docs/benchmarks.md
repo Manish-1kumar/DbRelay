@@ -181,3 +181,37 @@ Real handlers (a broker publish, an HTTP call) dominate these costs. With a 20 m
   | Background flusher thread | About −30% at concurrency 1 | The thread hop |
   | Single leader | −11% to −40% on SQL Server at concurrency 8 | Acknowledgement round trips were serialised |
   | XML/table-variable SQL Server statement | −54% to −65% | About 2.2 ms fixed cost per call; see ADR 0003 |
+## 4. Per-key ordering: claim cost with a stuck key (ADR 0007), 2026-11-29
+
+```powershell
+dotnet run -c Release --project benchmarks/DbRelay.Benchmarks -- ordering PostgreSql 10000 100 50
+dotnet run -c Release --project benchmarks/DbRelay.Benchmarks -- ordering SqlServer 10000 100 50
+```
+
+Each scenario fills a fresh schema and times 50 claims of 100 messages. Each claimed batch is released straight away, so the
+table is the same for every claim. Same machine as above, PostgreSQL 17.5 and SQL Server 2022 Express. No other workload ran
+on the machine; the soak tests were running on GitHub at the time.
+
+| Scenario (claim of 100) | PostgreSQL median / p95 | SQL Server median / p95 |
+|---|---|---|
+| 10,000 due messages without keys (baseline) | 16.5 / 21.8 ms | 17.2 / 41.8 ms |
+| Plus one **stuck key**: its first message waits an hour for a retry, and 10,000 messages of that key wait behind it, ahead of the unkeyed ones in claim order | **431.8 / 599.5 ms** | **241.9 / 315.3 ms** |
+| Plus 10,000 keys with one message each | 43.8 / 79.0 ms | 23.1 / 31.8 ms |
+
+### Reading
+
+- **A stuck key's backlog is scanned by every claim.**
+  - The messages waiting behind a key are still due, so each claim walks past them in the claim index, with one cheap
+    "is there an earlier message?" check per row.
+  - The cost grows with the backlog: about 40 µs per waiting row on PostgreSQL and 22 µs on SQL Server, here.
+  - It disappears as soon as the key's first message is delivered or dead-lettered.
+- **The check itself is cheap.** In pure SQL, PostgreSQL spends about 8 µs per waiting row: its plan stops at the first
+  earlier message it finds, which rows stored in sequence order make almost immediate.
+  - An index-only form ("is this the key's lowest waiting sequence?") was measured at 274 ms, against 82 ms for the chosen
+    `NOT EXISTS`, and rejected.
+- **What to do about it.**
+  - Keep `RetryOptions.MaxAttempts` and the retry delays such that a permanently failing message dead-letters in reasonable
+    time. Dead-lettering releases its key.
+  - Watch `OldestDueAge` in the health check and metrics.
+  - If large per-key backlogs are normal for you, the parking design that ADR 0007 deferred (option B) is the fix; please
+    open an issue.

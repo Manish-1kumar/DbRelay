@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <RootNamespace>DbRelay.MariaDb</RootNamespace>
+    <Description>MariaDB storage provider for DbRelay: relay.UseMariaDb(connectionString) registers the DbRelay.MySql provider, which DbRelay uses for MariaDB because both databases share the wire protocol, the MySqlConnector driver and the SQL DbRelay needs. Transactional outbox inserts in the caller's MySqlTransaction, FOR UPDATE SKIP LOCKED claiming with leases and lock tokens, per-key ordering, retention cleanup and explicit, idempotent schema creation. MariaDB 10.11 and later.</Description>
+    <PackageTags>$(PackageTags);mariadb;mysql</PackageTags>
+    <!-- First published in 0.4.0, so there is no earlier package to validate its API against. -->
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\DbRelay.MySql\DbRelay.MySql.csproj" />
+  </ItemGroup>
+
+</Project>

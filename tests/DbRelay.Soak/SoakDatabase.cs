@@ -175,12 +175,18 @@ public sealed class SoakDatabase(Provider provider, string schema)
         if (Provider == Provider.MySql)
         {
             await connection.ExecuteAsync($"GRANT SELECT, INSERT, UPDATE, DELETE ON {T("outbox_messages")} TO '{MySqlWorkerUser}'@'%'");
+            await connection.ExecuteAsync($"GRANT SELECT, INSERT, UPDATE, DELETE ON {T("outbox_messages_keys")} TO '{MySqlWorkerUser}'@'%'"); // ADR 0007 key table
             await connection.ExecuteAsync($"GRANT INSERT ON {T("sink")} TO '{MySqlWorkerUser}'@'%'");
+            await connection.ExecuteAsync($"GRANT SELECT, INSERT ON {T("effects")} TO '{MySqlWorkerUser}'@'%'"); // issue #10
+            await connection.ExecuteAsync($"GRANT SELECT, UPDATE ON {T("effect_total")} TO '{MySqlWorkerUser}'@'%'");
             return;
         }
 
         await connection.ExecuteAsync($"GRANT SELECT, INSERT, UPDATE, DELETE ON {T("outbox_messages")} TO \"{OracleWorkerUser}\"");
+        await connection.ExecuteAsync($"GRANT SELECT, INSERT, UPDATE, DELETE ON {T("outbox_messages_keys")} TO \"{OracleWorkerUser}\""); // ADR 0007 key table
         await connection.ExecuteAsync($"GRANT INSERT ON {T("sink")} TO \"{OracleWorkerUser}\"");
+        await connection.ExecuteAsync($"GRANT SELECT, INSERT ON {T("effects")} TO \"{OracleWorkerUser}\""); // issue #10
+        await connection.ExecuteAsync($"GRANT SELECT, UPDATE ON {T("effect_total")} TO \"{OracleWorkerUser}\"");
     }
 
     public string CreateTablesSql => Provider switch
@@ -190,17 +196,26 @@ public sealed class SoakDatabase(Provider provider, string schema)
             CREATE TABLE {T("orders")} (message_id uuid PRIMARY KEY, poison boolean NOT NULL, created_at timestamptz NOT NULL DEFAULT now());
             CREATE TABLE {T("sink")} (message_id uuid NOT NULL, attempt int NOT NULL, worker text NOT NULL, received_at timestamptz NOT NULL DEFAULT now());
             CREATE INDEX ON {T("sink")} (message_id);
+            CREATE TABLE {T("effects")} (message_id uuid PRIMARY KEY);
+            CREATE TABLE {T("effect_total")} (id int PRIMARY KEY, applied bigint NOT NULL);
+            INSERT INTO {T("effect_total")} VALUES (1, 0);
             """,
         Provider.SqlServer =>
             $"""
             CREATE TABLE {T("orders")} ([message_id] uniqueidentifier NOT NULL PRIMARY KEY NONCLUSTERED, [poison] bit NOT NULL, [created_at] datetime2(3) NOT NULL DEFAULT SYSUTCDATETIME());
             CREATE TABLE {T("sink")} ([message_id] uniqueidentifier NOT NULL, [attempt] int NOT NULL, [worker] nvarchar(64) NOT NULL, [received_at] datetime2(3) NOT NULL DEFAULT SYSUTCDATETIME());
             CREATE INDEX ix_sink_message ON {T("sink")} ([message_id]);
+            CREATE TABLE {T("effects")} ([message_id] uniqueidentifier NOT NULL, CONSTRAINT pk_effects PRIMARY KEY NONCLUSTERED ([message_id]) WITH (IGNORE_DUP_KEY = ON));
+            CREATE TABLE {T("effect_total")} ([id] int NOT NULL PRIMARY KEY, [applied] bigint NOT NULL);
+            INSERT INTO {T("effect_total")} VALUES (1, 0);
             """,
         Provider.MySql =>
             $"""
             CREATE TABLE {T("orders")} (message_id BINARY(16) NOT NULL PRIMARY KEY, poison BOOL NOT NULL, created_at DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6)) ENGINE = InnoDB;
             CREATE TABLE {T("sink")} (message_id BINARY(16) NOT NULL, attempt INT NOT NULL, worker VARCHAR(64) NOT NULL, received_at DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6), KEY ix_sink_message (message_id)) ENGINE = InnoDB;
+            CREATE TABLE {T("effects")} (message_id BINARY(16) NOT NULL PRIMARY KEY) ENGINE = InnoDB;
+            CREATE TABLE {T("effect_total")} (id INT NOT NULL PRIMARY KEY, applied BIGINT NOT NULL) ENGINE = InnoDB;
+            INSERT INTO {T("effect_total")} VALUES (1, 0);
             """,
         _ =>
             $"""
@@ -208,11 +223,31 @@ public sealed class SoakDatabase(Provider provider, string schema)
                 EXECUTE IMMEDIATE 'CREATE TABLE {T("orders")} (MESSAGE_ID RAW(16) PRIMARY KEY, POISON NUMBER(1) NOT NULL, CREATED_AT TIMESTAMP(6) DEFAULT SYS_EXTRACT_UTC(SYSTIMESTAMP) NOT NULL)';
                 EXECUTE IMMEDIATE 'CREATE TABLE {T("sink")} (MESSAGE_ID RAW(16) NOT NULL, ATTEMPT NUMBER(10) NOT NULL, WORKER VARCHAR2(64) NOT NULL, RECEIVED_AT TIMESTAMP(6) DEFAULT SYS_EXTRACT_UTC(SYSTIMESTAMP) NOT NULL)';
                 EXECUTE IMMEDIATE 'CREATE INDEX "{OracleSchema}"."IX_SINK_MESSAGE" ON {T("sink")} (MESSAGE_ID)';
+                EXECUTE IMMEDIATE 'CREATE TABLE {T("effects")} (MESSAGE_ID RAW(16) PRIMARY KEY)';
+                EXECUTE IMMEDIATE 'CREATE TABLE {T("effect_total")} (ID NUMBER(10) PRIMARY KEY, APPLIED NUMBER(19) NOT NULL)';
+                EXECUTE IMMEDIATE 'INSERT INTO {T("effect_total")} VALUES (1, 0)';
+                COMMIT;
             END;
             """,
     };
 
     public string InsertOrderSql => $"INSERT INTO {T("orders")} (message_id, poison) VALUES ({IdParam("Id")}, {P("Poison")})";
+
+    /// <summary>
+    /// Issue #10: the idempotent consumer's deduplication record. It affects 1 row for a new message and 0 for a duplicate, without
+    /// an error inside the handler's transaction. Oracle uses NOT EXISTS: a rare concurrent duplicate fails with ORA-00001 and is
+    /// retried, which is still correct.
+    /// </summary>
+    public string RecordEffectSql => Provider switch
+    {
+        Provider.PostgreSql => $"INSERT INTO {T("effects")} (message_id) VALUES ({IdParam("Id")}) ON CONFLICT DO NOTHING",
+        Provider.SqlServer => $"INSERT INTO {T("effects")} ([message_id]) VALUES ({IdParam("Id")})", // the key has IGNORE_DUP_KEY = ON
+        Provider.MySql => $"INSERT IGNORE INTO {T("effects")} (message_id) VALUES ({IdParam("Id")})",
+        _ => $"INSERT INTO {T("effects")} (MESSAGE_ID) SELECT {IdParam("Id")} FROM dual WHERE NOT EXISTS (SELECT 1 FROM {T("effects")} WHERE MESSAGE_ID = {IdParam("Id")})",
+    };
+
+    /// <summary>The effect itself: a counter that must end equal to the number of distinct delivered messages.</summary>
+    public string ApplyEffectSql => $"UPDATE {T("effect_total")} SET applied = applied + 1 WHERE id = 1";
 
     public string InsertSinkSql => $"INSERT INTO {T("sink")} (message_id, attempt, worker) VALUES ({IdParam("Id")}, {P("Attempt")}, {P("Worker")})";
 

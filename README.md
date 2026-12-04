@@ -4,8 +4,9 @@
 have, using Dapper or plain ADO.NET. A background dispatcher delivers it to one interface you implement. Every reliability
 guarantee is written down and mapped to a test that runs against real PostgreSQL and SQL Server.
 
-> Status: **0.3.0, released on NuGet.** Providers: `DbRelay.PostgreSql`, `DbRelay.SqlServer`, `DbRelay.Oracle` and
-> `DbRelay.MySql` (MySQL and MariaDB), each with `DbRelay` and `DbRelay.Abstractions`. The API may change before 1.0.
+> Status: **0.4.0, released on NuGet.** Providers: `DbRelay.PostgreSql`, `DbRelay.SqlServer`, `DbRelay.Oracle` and
+> `DbRelay.MySql` (MySQL and MariaDB), each with `DbRelay` and `DbRelay.Abstractions`. MariaDB users can also install
+> `DbRelay.MariaDb`, which adds `UseMariaDb` on top of `DbRelay.MySql`. The API may change before 1.0.
 
 ## The problem: dual writes
 
@@ -40,7 +41,7 @@ Core integration. It does not make delivery exactly-once: it delivers **at least
 **1. Add the provider package.** It brings in `DbRelay` and `DbRelay.Abstractions`.
 
 ```shell
-dotnet add package DbRelay.PostgreSql --version 0.3.0
+dotnet add package DbRelay.PostgreSql --version 0.4.0
 ```
 
 **2. Register DbRelay, a delivery handler and the health check** (from [`samples/PostgreSql.Sample/Program.cs`](samples/PostgreSql.Sample/Program.cs)):
@@ -121,7 +122,7 @@ Run it with `dotnet run --project samples/PostgreSql.Sample` and `POST /orders`.
 ## SQL Server
 
 ```shell
-dotnet add package DbRelay.SqlServer --version 0.3.0
+dotnet add package DbRelay.SqlServer --version 0.4.0
 ```
 
 The same API, with `UseSqlServer` and a `SqlTransaction` (from [`samples/SqlServer.Sample`](samples/SqlServer.Sample)):
@@ -170,8 +171,9 @@ The same API again, with the provider's own connection and transaction types:
 
 | Database | Package | Registration | Guide |
 |---|---|---|---|
-| Oracle 19c+ | `dotnet add package DbRelay.Oracle --version 0.3.0` | `relay.UseOracle(connectionString)` | [docs/oracle.md](docs/oracle.md) |
-| MySQL 8.0+, MariaDB 10.11+ | `dotnet add package DbRelay.MySql --version 0.3.0` | `relay.UseMySql(connectionString)` | [docs/mysql.md](docs/mysql.md) |
+| Oracle 19c+ | `dotnet add package DbRelay.Oracle --version 0.4.0` | `relay.UseOracle(connectionString)` | [docs/oracle.md](docs/oracle.md) |
+| MySQL 8.0+, MariaDB 10.11+ | `dotnet add package DbRelay.MySql --version 0.4.0` | `relay.UseMySql(connectionString)` | [docs/mysql.md](docs/mysql.md) |
+| MariaDB 10.11+ | `dotnet add package DbRelay.MariaDb --version 0.4.0` | `relay.UseMariaDb(connectionString)` | [docs/mysql.md](docs/mysql.md#mariadb) |
 
 Read the provider guide first: on Oracle a schema is a user, on MySQL a schema is a database, and DbRelay never creates either.
 
@@ -305,9 +307,12 @@ initial delay, ×2 and a 5 min cap. Every option, with its valid range, is in [d
 - **Use `OutboxMessage.Id` as the idempotency key.** It is stable across every attempt and redelivery. It is a UUIDv7 by
   default, or your own value via `EnqueueOptions.MessageId`. Receivers must be idempotent: deduplicate on it, as
   `CustomHandler.Sample` does with the `Idempotency-Key` header.
-- **No ordering guarantee.** Claims are roughly ordered by due time, but concurrency, several workers and retries reorder
-  messages. In the recorded PostgreSQL sample run, two messages were delivered in the opposite order to the one they were
-  enqueued in.
+- **No ordering guarantee by default.** Claims are roughly ordered by due time, but concurrency, several workers and retries
+  reorder messages. In the recorded PostgreSQL sample run, two messages were delivered in the opposite order to the one they
+  were enqueued in.
+- **Per-key ordering when you ask for it** (0.4.0). Messages that share an `EnqueueOptions.OrderingKey`, such as an order
+  ID, are delivered one at a time in the order their transactions committed. Different keys still run in parallel. See
+  [docs/ordering.md](docs/ordering.md).
 - **Only committed messages are delivered.** A rolled-back or never-committed transaction leaves nothing to deliver.
 - **Crashes are bounded.** If a worker dies mid-delivery, its claim expires after `LeaseDuration` (database clock) and the
   message is claimed again with `Attempt` incremented. Attempts are counted when a message is claimed. A message that crashes
@@ -366,8 +371,12 @@ Metrics:
 | `dbrelay.messages.processing` | gauge | `{message}` | Claimed messages* |
 | `dbrelay.messages.dead_lettered.current` | gauge | `{message}` | Messages currently dead-lettered* |
 | `dbrelay.messages.oldest_due_age` | gauge | `s` | How long the oldest due message has waited* |
+| `dbrelay.destination.due` | gauge | `{message}` | Due messages per destination, tagged `dbrelay.destination`* (opt-in, ADR 0008) |
+| `dbrelay.destination.oldest_due_age` | gauge | `s` | How long each destination's oldest due message has waited* (opt-in) |
 
-Counters and the delivery histogram carry the `dbrelay.message.type` tag. *Gauges come from a periodic statistics query
+Counters and the delivery histogram carry the `dbrelay.message.type` tag. The `dbrelay.destination.*` gauges are reported only
+with `MaintenanceOptions.DestinationStatisticsEnabled`, for up to `MaxDestinationsInStatistics` destinations, so one slow
+downstream system can't hide behind a healthy total. *Gauges come from a periodic statistics query
 (`MaintenanceOptions.StatisticsInterval`, default 1 min, `null` disables them), so scrapes never hit the database.
 
 **Health check:** **Unhealthy** (or your `failureStatus`) when the database or outbox table is unreachable. **Degraded** when
@@ -377,7 +386,8 @@ the dispatcher is not running, its last polls failed, or it has made no progress
 
 ## Limitations
 
-- **At-least-once only**, with **no ordering** guarantee. Per-key ordering is on the roadmap.
+- **At-least-once only.** Messages are not ordered unless they share an ordering key, and a key delivers one message at a
+  time ([docs/ordering.md](docs/ordering.md)).
 - **One delivery handler per application.**
 - **Polling.** Latency is bounded by `PollingInterval` (default 1 s). There are no LISTEN/NOTIFY wake-ups yet.
 - **Tested on PostgreSQL 15-18, SQL Server 2019, 2022 and 2025, Oracle 21c XE and 23ai Free, MySQL 8.0, 8.4 and 9.7, and MariaDB
@@ -386,7 +396,7 @@ the dispatcher is not running, its last polls failed, or it has made no progress
 - **SQL Server index hints.** DbRelay's statements name its indexes, so they **fail** (rather than slow down) if a DBA drops one
   (ADR 0002).
 - **SQL Server: `EnqueueManyAsync` without a transaction and with more than 200 messages** begins its own transaction on your
-  connection to stay all-or-nothing. That can conflict with an ambient `TransactionScope` enlistment.
+  connection to stay all-or-nothing. So does an enqueue with an `OrderingKey` and no transaction, on SQL Server and MySQL. That can conflict with an ambient `TransactionScope` enlistment.
 - **Wrapped connections are rejected.** Profiling wrappers such as MiniProfiler's `ProfiledDbConnection` fail the provider type
   check. Pass the inner `NpgsqlConnection` or `SqlConnection` and its transaction.
 - **Error text is stored.** Handler exception messages and reasons go into `last_error` (truncated to 2,000 characters) and the
@@ -427,14 +437,16 @@ want a small dependency whose failure behaviour is documented and tested.
 | [SQL Server](docs/sqlserver.md) | RCSI, index hints, `QUOTED_IDENTIFIER`, `sqlcmd -I` |
 | [Oracle](docs/oracle.md) | Schemas are users, function-based indexes, empty strings |
 | [MySQL and MariaDB](docs/mysql.md) | Schemas are databases, generated-column indexes, `max_allowed_packet` |
+| [Per-key ordering](docs/ordering.md) | Ordering keys: the guarantee, locks, throughput, upgrading |
+| [EF Core](docs/efcore.md) | Sharing one connection and transaction with EF Core and Dapper |
 | [Reliability](docs/reliability.md) | Every guarantee and the test that proves it |
 | [Troubleshooting](docs/troubleshooting.md) | Stuck messages, lost leases, dead letters, health states, requeue |
 | [Migrating from a hand-rolled outbox](docs/migrating-from-hand-rolled-outbox.md) | The classic bugs and how DbRelay handles them |
-| [Samples](samples/README.md) | Three runnable samples and their recorded output |
+| [Samples](samples/README.md) | Four runnable samples and their recorded output |
 
 ## Roadmap
 
-Planned for 0.x, and designed for but not built yet: per-key ordering, LISTEN/NOTIFY wake-ups for lower latency, optional
+Planned for 0.x, and designed for but not built yet: LISTEN/NOTIFY wake-ups for lower latency, optional
 transport packages (RabbitMQ, Kafka, Azure Service Bus, HTTP), an inbox for consumer deduplication, and management endpoints.
 Breadth comes after the core contract is proven in production. Version 1.0 will follow real-world feedback.
 

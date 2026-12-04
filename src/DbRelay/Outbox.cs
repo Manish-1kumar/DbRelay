@@ -247,6 +247,18 @@ internal sealed class Outbox : IOutbox
             ValidateLength(options.CorrelationId, OutboxLimits.MaxCorrelationIdLength, "EnqueueOptions.CorrelationId");
             ValidateLength(options.CausationId, OutboxLimits.MaxCorrelationIdLength, "EnqueueOptions.CausationId");
 
+            if (options.OrderingKey is not null)
+            {
+                ValidateLength(options.OrderingKey, OutboxLimits.MaxOrderingKeyLength, "EnqueueOptions.OrderingKey");
+                if (_store is not IOrderedOutboxStore)
+                {
+                    // ADR 0007: never accept a key that the provider would silently ignore.
+                    throw new NotSupportedException(
+                        $"EnqueueOptions.OrderingKey is not supported by the configured storage provider ('{_store.GetType().FullName}'): " +
+                        "it does not implement DbRelay.Storage.IOrderedOutboxStore.");
+                }
+            }
+
             if (options.DeliverAt is not null && options.Delay is not null)
             {
                 throw new ArgumentException("Set either EnqueueOptions.DeliverAt or EnqueueOptions.Delay, not both.", nameof(options));
@@ -268,6 +280,7 @@ internal sealed class Outbox : IOutbox
             HeadersJson = OutboxHeaders.Serialize(BuildHeaders(options?.Headers)),
             CorrelationId = options?.CorrelationId,
             CausationId = options?.CausationId,
+            OrderingKey = options?.OrderingKey,
             DeliverAt = options?.DeliverAt,
             Delay = options?.Delay,
         };

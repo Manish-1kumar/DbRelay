@@ -10,6 +10,7 @@ internal sealed class DbRelayMetrics : IDisposable
 {
     private const string MessageTypeTag = "dbrelay.message.type";
     private const string OutcomeTag = "dbrelay.outcome";
+    private const string DestinationTag = "dbrelay.destination";
 
     private readonly Meter _meter;
     private readonly Counter<long> _enqueued;
@@ -25,6 +26,7 @@ internal sealed class DbRelayMetrics : IDisposable
     private readonly Histogram<int> _claimBatchSize;
     private readonly Histogram<int> _ackBatchSize;
     private volatile OutboxStatistics? _statistics;
+    private volatile IReadOnlyList<OutboxDestinationBacklog>? _destinations;
 
     public DbRelayMetrics(Dispatching.DispatcherState dispatcherState)
     {
@@ -47,6 +49,16 @@ internal sealed class DbRelayMetrics : IDisposable
         _meter.CreateObservableGauge("dbrelay.messages.processing", () => Observe(s => s.Processing), "{message}", "Messages currently claimed.");
         _meter.CreateObservableGauge("dbrelay.messages.dead_lettered.current", () => Observe(s => s.DeadLettered), "{message}", "Messages currently in the dead-letter state.");
         _meter.CreateObservableGauge("dbrelay.messages.oldest_due_age", ObserveOldestDueAge, "s", "Age of the oldest due message since it became due.");
+        _meter.CreateObservableGauge(
+            "dbrelay.destination.due",
+            () => ObserveDestinations(d => d.Due),
+            "{message}",
+            "Due messages per destination (requires MaintenanceOptions.DestinationStatisticsEnabled, ADR 0008).");
+        _meter.CreateObservableGauge(
+            "dbrelay.destination.oldest_due_age",
+            () => ObserveDestinations(d => d.OldestDueAge.TotalSeconds),
+            "s",
+            "Age of each destination's oldest due message since it became due (requires MaintenanceOptions.DestinationStatisticsEnabled).");
         _meter.CreateObservableGauge(
             "dbrelay.delivery.abandoned.active",
             () => dispatcherState.AbandonedHandlers,
@@ -86,12 +98,23 @@ internal sealed class DbRelayMetrics : IDisposable
 
     public void UpdateStatistics(OutboxStatistics statistics) => _statistics = statistics;
 
+    public void UpdateDestinationBacklog(IReadOnlyList<OutboxDestinationBacklog> backlog) => _destinations = backlog;
+
     public void Dispose() => _meter.Dispose();
 
     private IEnumerable<Measurement<long>> Observe(Func<OutboxStatistics, long> selector)
     {
         var stats = _statistics;
         return stats is null ? [] : [new Measurement<long>(selector(stats))];
+    }
+
+    private IEnumerable<Measurement<T>> ObserveDestinations<T>(Func<OutboxDestinationBacklog, T> selector)
+        where T : struct
+    {
+        var destinations = _destinations;
+        return destinations is null
+            ? []
+            : destinations.Select(d => new Measurement<T>(selector(d), new KeyValuePair<string, object?>(DestinationTag, d.Destination ?? string.Empty)));
     }
 
     private IEnumerable<Measurement<double>> ObserveOldestDueAge()

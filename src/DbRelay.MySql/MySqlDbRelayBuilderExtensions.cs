@@ -11,7 +11,10 @@ namespace DbRelay;
 /// </summary>
 public static class MySqlDbRelayBuilderExtensions
 {
-    /// <summary>64 (MySQL's identifier limit) minus the 6 characters of the generated CHECK constraint name's <c>_chk_1</c>.</summary>
+    /// <summary>
+    /// 64 (MySQL's identifier limit) minus the 6 characters of the generated CHECK constraint name's <c>_chk_1</c>. The key table's
+    /// <c>&lt;table&gt;_keys</c> then has at most 63 characters; index names longer than 64 are shortened with a hash.
+    /// </summary>
     private const int MaxTableNameLength = 58;
 
     private static readonly TimeSpan MaxCommandTimeout = TimeSpan.FromHours(1);

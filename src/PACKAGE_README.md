@@ -5,7 +5,8 @@
 database-clock leases, lock-token fencing, retries with jitter and dead-lettering.
 
 - Packages: `DbRelay.Abstractions` (contracts, no dependencies), `DbRelay` (engine), and one provider: `DbRelay.PostgreSql`,
-  `DbRelay.SqlServer`, `DbRelay.Oracle` or `DbRelay.MySql` (MySQL and MariaDB). Each provider brings in the other two.
+  `DbRelay.SqlServer`, `DbRelay.Oracle`, `DbRelay.MySql` (MySQL and MariaDB) or `DbRelay.MariaDb` (`UseMariaDb`, built on
+  `DbRelay.MySql`). Each provider brings in the other two.
 - Targets .NET 8, 9, 10 and 11. No EF Core, no broker or messaging framework required.
 
 ## Quick start (PostgreSQL)

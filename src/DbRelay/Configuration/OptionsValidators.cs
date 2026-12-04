@@ -121,6 +121,16 @@ internal sealed class MaintenanceOptionsValidator : IValidateOptions<Maintenance
             errors.Add("DbRelay: MaintenanceOptions.StatisticsInterval must be between 1 second and 1 day, or null to disable.");
         }
 
+        if (options.MaxDestinationsInStatistics is < 1 or > 1000)
+        {
+            errors.Add("DbRelay: MaintenanceOptions.MaxDestinationsInStatistics must be between 1 and 1000.");
+        }
+
+        if (options.DestinationStatisticsEnabled && options.StatisticsInterval is null)
+        {
+            errors.Add("DbRelay: MaintenanceOptions.DestinationStatisticsEnabled needs StatisticsInterval; set an interval or turn the option off.");
+        }
+
         return errors.Count == 0 ? ValidateOptionsResult.Success : ValidateOptionsResult.Fail(errors);
     }
 }

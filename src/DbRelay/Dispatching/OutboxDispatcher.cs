@@ -708,6 +708,7 @@ internal sealed class OutboxDispatcher : BackgroundService
         Headers = details.Headers,
         CorrelationId = details.CorrelationId,
         CausationId = details.CausationId,
+        OrderingKey = details.OrderingKey,
         CreatedAt = details.CreatedAt,
         ScheduledAt = details.ScheduledAt,
         Attempt = details.AttemptCount,
