@@ -60,6 +60,13 @@ After the pre-release review fixes (KO-01 to KO-13, commit `fa66048`), a 20-minu
 unexpected errors. The GitHub Actions runs are 46556859271 (PostgreSQL), 46556863936 (SQL Server), 46556868781 (Oracle),
 46556874324 (MySQL 8.4) and 46556879291 (MariaDB 11.8).
 
+With the destination backlog and the idempotent consumer (commit `d90550c`), a 20-minute soak on each of the five databases
+passed 12/12 on 2026-12-04. Each run committed 2,460 to 2,567 messages, with 15 to 22 hard kills, and had 0 lost, 0 out of
+order and 0 unexpected errors. None of these runs had a duplicate delivery, so the effects invariant never had to absorb one.
+The crash test `An_effect_committed_before_a_crash_is_applied_once_when_the_message_is_redelivered` covers that path. The
+GitHub Actions runs are 47299166921 (PostgreSQL), 47299172418 (SQL Server), 47299178051 (Oracle), 47299184553 (MySQL 8.4) and
+47299189596 (MariaDB 11.8).
+
 The "0.2 backlog" runs use the code after these changes:
 - the payload budgets (CR-18);
 - the multi-row PostgreSQL insert;
