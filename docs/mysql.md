@@ -108,6 +108,10 @@ The provider test `Claim_cleanup_dead_letter_and_statistics_plans_use_the_genera
   - Without a key, DbRelay never begins a transaction on your connection.
 - **Ordering keys are compared with `utf8mb4_bin`,** which ignores trailing spaces. `order-1` and `order-1 ` are the same key.
   That makes ordering stricter, never wrong.
+- **MariaDB 11.8 and later turn `innodb_snapshot_isolation` on by default.**
+  - DbRelay's own transactions retry error 1020 ("Record has changed since last read").
+  - In the idle-key cleanup, a 1020 that lasts through the retries means a key is being used right now, so it isn't idle.
+    The cleanup stops for that run and tries again on the next one.
 - **Running `GetCreateScript()` yourself.** The version 2 upgrade steps use user variables, so a migration tool that runs the
   script through MySqlConnector or Connector/NET needs `AllowUserVariables=true` in its connection string.
   `EnsureCreatedAsync` does not need it.

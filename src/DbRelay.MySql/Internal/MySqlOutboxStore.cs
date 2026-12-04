@@ -749,7 +749,7 @@ internal sealed class MySqlOutboxStore : IOutboxStore, IOutboxBatchStore, IOrder
         while (total < maxCount)
         {
             var chunk = Math.Min(maxCount - total, MySqlOutboxSql.MaxKeysPerDelete);
-            var (locked, deleted) = await _connections.ExecuteInTransactionAsync(
+            var outcome = await UnlessRecordChangedAsync(_connections.ExecuteInTransactionAsync(
                 async (connection, ct) =>
                 {
                     var keys = new List<string>(chunk);
@@ -785,8 +785,14 @@ internal sealed class MySqlOutboxStore : IOutboxStore, IOutboxBatchStore, IOrder
                         return (keys.Count, await delete.ExecuteNonQueryAsync(ct).ConfigureAwait(false));
                     }
                 },
-                cancellationToken).ConfigureAwait(false);
+                cancellationToken)).ConfigureAwait(false);
 
+            if (outcome is not { } result)
+            {
+                break; // a key changed under this cleanup: it is in use, so it was not idle; the next run tries again
+            }
+
+            var (locked, deleted) = result;
             total += deleted;
             if (locked < chunk)
             {
@@ -795,6 +801,23 @@ internal sealed class MySqlOutboxStore : IOutboxStore, IOutboxBatchStore, IOrder
         }
 
         return total;
+    }
+
+    /// <summary>
+    /// The key cleanup after its retries: on MariaDB 11.8 and later (<c>innodb_snapshot_isolation</c> on by default), a locking
+    /// read of a key row that an enqueue changed after the statement's read view fails with error 1020. That key is in use, so it
+    /// is not idle: the cleanup stops for this run instead of failing, and the maintenance service tries again on its next run.
+    /// </summary>
+    private static async Task<(int Locked, int Deleted)?> UnlessRecordChangedAsync(Task<(int Locked, int Deleted)> chunk)
+    {
+        try
+        {
+            return await chunk.ConfigureAwait(false);
+        }
+        catch (MySqlException exception) when (exception.Number == MySqlConnectionSource.RecordChangedErrorNumber)
+        {
+            return null;
+        }
     }
 
     public Task<OutboxMessageDetails?> GetAsync(Guid messageId, CancellationToken cancellationToken) =>
