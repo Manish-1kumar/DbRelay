@@ -15,11 +15,11 @@ apart from the registration call; see [the SQL Server section](#sql-server).
 Add the provider package, which brings in `DbRelay` and `DbRelay.Abstractions`:
 
 ```shell
-dotnet add package DbRelay.PostgreSql --version 0.3.0
+dotnet add package DbRelay.PostgreSql --version 0.4.0
 ```
 
 For SQL Server, add `DbRelay.SqlServer` instead (see [SQL Server](#sql-server)):
-`dotnet add package DbRelay.SqlServer --version 0.3.0`. Oracle (`DbRelay.Oracle`) and MySQL or MariaDB (`DbRelay.MySql`, or `DbRelay.MariaDb` from 0.4.0) work the same way; read [oracle.md](oracle.md) or [mysql.md](mysql.md) first.
+`dotnet add package DbRelay.SqlServer --version 0.4.0`. Oracle (`DbRelay.Oracle`) and MySQL or MariaDB (`DbRelay.MySql`, or `DbRelay.MariaDb`) work the same way; read [oracle.md](oracle.md) or [mysql.md](mysql.md) first.
 
 Using EF Core as well? DbRelay shares its connection and transaction; see [efcore.md](efcore.md).
 

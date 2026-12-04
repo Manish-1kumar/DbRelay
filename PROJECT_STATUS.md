@@ -1,9 +1,10 @@
 # Project Status
 
-_Last updated: 2026-11-27_
+_Last updated: 2026-12-04_
 
-**Phase:** **0.3.0 released to NuGet** (2026-11-27): adds `DbRelay.Oracle` and `DbRelay.MySql` (MySQL and MariaDB) to
-`DbRelay.Abstractions`, `DbRelay`, `DbRelay.PostgreSql` and `DbRelay.SqlServer`. 0.1.0 and 0.2.0 were released on 2026-11-26. Public at https://github.com/Manish-1kumar/DbRelay (since 2026-11-22; private
+**Phase:** **0.4.0** (2026-12-04): per-key ordering (ADR 0007), the destination backlog (ADR 0008), idempotent consumers end
+to end, the EF Core guide and the `DbRelay.MariaDb` package. 0.3.0 (2026-11-27) added `DbRelay.Oracle` and `DbRelay.MySql`;
+0.1.0 and 0.2.0 were released on 2026-11-26. Public at https://github.com/Manish-1kumar/DbRelay (since 2026-11-22; private
 vulnerability reporting enabled). Open owner items are in RELEASE_CHECKLIST.md.
 
 | Milestone | Status | Notes |

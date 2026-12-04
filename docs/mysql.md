@@ -1,7 +1,7 @@
 # MySQL and MariaDB guide
 
 ```shell
-dotnet add package DbRelay.MySql --version 0.3.0
+dotnet add package DbRelay.MySql --version 0.4.0
 ```
 
 The design is in [ADR 0006](decisions/0006-mysql-provider.md).
@@ -44,11 +44,11 @@ connection each time; DbRelay opens and disposes it.
 
 ### MariaDB
 
-`DbRelay.MySql` works with MariaDB as it is. From 0.4.0 you can install `DbRelay.MariaDb` instead, if you prefer the package and
+`DbRelay.MySql` works with MariaDB as it is. You can install `DbRelay.MariaDb` instead, if you prefer the package and
 the registration to name your database:
 
 ```shell
-dotnet add package DbRelay.MariaDb
+dotnet add package DbRelay.MariaDb --version 0.4.0
 ```
 
 ```csharp

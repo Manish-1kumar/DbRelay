@@ -7,6 +7,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-04
+
+The changes are listed below:
+- per-key ordering on every provider;
+- a backlog view per destination;
+- an end-to-end demonstration of idempotent consumers;
+- an EF Core guide;
+- the `DbRelay.MariaDb` package.
+
+**Read the upgrade notes first:** 0.4.0 needs schema version 2. `EnsureCreatedAsync()` upgrades the schema in place.
+The public API changes are additive. 0.3.0 code compiles unchanged, and package validation against 0.3.0 passes.
+
 ### Upgrade notes
 
 - **Schema version 2 is required, even without ordering keys**, because the claim statement reads the new columns.
@@ -216,7 +228,8 @@ First release.
 
 See [KNOWN_ISSUES.md](KNOWN_ISSUES.md) and the Limitations section of the [README](README.md#limitations).
 
-[Unreleased]: https://github.com/Manish-1kumar/DbRelay/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/Manish-1kumar/DbRelay/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/Manish-1kumar/DbRelay/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/Manish-1kumar/DbRelay/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/Manish-1kumar/DbRelay/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/Manish-1kumar/DbRelay/releases/tag/v0.1.0

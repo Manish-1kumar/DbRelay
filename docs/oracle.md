@@ -1,7 +1,7 @@
 # Oracle guide
 
 ```shell
-dotnet add package DbRelay.Oracle --version 0.3.0
+dotnet add package DbRelay.Oracle --version 0.4.0
 ```
 
 The design is in [ADR 0005](decisions/0005-oracle-and-mysql-providers.md).

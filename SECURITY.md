@@ -6,8 +6,8 @@ DbRelay is pre-1.0. Security fixes are made on the latest `0.x` release only.
 
 | Version | Supported |
 |---|---|
-| 0.3.x | Yes |
-| 0.2.x, 0.1.x | No (upgrade to 0.3.x; no breaking changes) |
+| 0.4.x | Yes |
+| 0.3.x, 0.2.x, 0.1.x | No (upgrade to 0.4.x; the API changes are additive, and `EnsureCreatedAsync()` upgrades the schema, see the CHANGELOG upgrade notes) |
 
 ## Reporting a vulnerability
 

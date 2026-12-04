@@ -4,8 +4,8 @@
 have, using Dapper or plain ADO.NET. A background dispatcher delivers it to one interface you implement. Every reliability
 guarantee is written down and mapped to a test that runs against real PostgreSQL and SQL Server.
 
-> Status: **0.3.0, released on NuGet.** Providers: `DbRelay.PostgreSql`, `DbRelay.SqlServer`, `DbRelay.Oracle` and
-> `DbRelay.MySql` (MySQL and MariaDB), each with `DbRelay` and `DbRelay.Abstractions`. From 0.4.0, MariaDB users can also install
+> Status: **0.4.0, released on NuGet.** Providers: `DbRelay.PostgreSql`, `DbRelay.SqlServer`, `DbRelay.Oracle` and
+> `DbRelay.MySql` (MySQL and MariaDB), each with `DbRelay` and `DbRelay.Abstractions`. MariaDB users can also install
 > `DbRelay.MariaDb`, which adds `UseMariaDb` on top of `DbRelay.MySql`. The API may change before 1.0.
 
 ## The problem: dual writes
@@ -41,7 +41,7 @@ Core integration. It does not make delivery exactly-once: it delivers **at least
 **1. Add the provider package.** It brings in `DbRelay` and `DbRelay.Abstractions`.
 
 ```shell
-dotnet add package DbRelay.PostgreSql --version 0.3.0
+dotnet add package DbRelay.PostgreSql --version 0.4.0
 ```
 
 **2. Register DbRelay, a delivery handler and the health check** (from [`samples/PostgreSql.Sample/Program.cs`](samples/PostgreSql.Sample/Program.cs)):
@@ -122,7 +122,7 @@ Run it with `dotnet run --project samples/PostgreSql.Sample` and `POST /orders`.
 ## SQL Server
 
 ```shell
-dotnet add package DbRelay.SqlServer --version 0.3.0
+dotnet add package DbRelay.SqlServer --version 0.4.0
 ```
 
 The same API, with `UseSqlServer` and a `SqlTransaction` (from [`samples/SqlServer.Sample`](samples/SqlServer.Sample)):
@@ -171,9 +171,9 @@ The same API again, with the provider's own connection and transaction types:
 
 | Database | Package | Registration | Guide |
 |---|---|---|---|
-| Oracle 19c+ | `dotnet add package DbRelay.Oracle --version 0.3.0` | `relay.UseOracle(connectionString)` | [docs/oracle.md](docs/oracle.md) |
-| MySQL 8.0+, MariaDB 10.11+ | `dotnet add package DbRelay.MySql --version 0.3.0` | `relay.UseMySql(connectionString)` | [docs/mysql.md](docs/mysql.md) |
-| MariaDB 10.11+ (from 0.4.0) | `dotnet add package DbRelay.MariaDb` | `relay.UseMariaDb(connectionString)` | [docs/mysql.md](docs/mysql.md#mariadb) |
+| Oracle 19c+ | `dotnet add package DbRelay.Oracle --version 0.4.0` | `relay.UseOracle(connectionString)` | [docs/oracle.md](docs/oracle.md) |
+| MySQL 8.0+, MariaDB 10.11+ | `dotnet add package DbRelay.MySql --version 0.4.0` | `relay.UseMySql(connectionString)` | [docs/mysql.md](docs/mysql.md) |
+| MariaDB 10.11+ | `dotnet add package DbRelay.MariaDb --version 0.4.0` | `relay.UseMariaDb(connectionString)` | [docs/mysql.md](docs/mysql.md#mariadb) |
 
 Read the provider guide first: on Oracle a schema is a user, on MySQL a schema is a database, and DbRelay never creates either.
 
