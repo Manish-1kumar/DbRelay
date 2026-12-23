@@ -17,6 +17,7 @@
     <PackageReference Include="BenchmarkDotNet" />
     <PackageReference Include="Dapper" />
     <PackageReference Include="Microsoft.Extensions.Hosting" />
+    <PackageReference Include="System.Text.Json" />
   </ItemGroup>
 
 </Project>
