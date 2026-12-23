@@ -7,6 +7,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Fixed
+
+- **MySQL/MariaDB: error 1020 is retried up to 10 times in DbRelay's own transactions** (was 3). Under MariaDB 11.8 snapshot
+  isolation, a claim can hit "Record has changed since last read" repeatedly while enqueues and idle-key cleanup keep
+  committing changes to the rows it reads.
+
 ## [0.4.1] - 2026-12-05
 
 EF Core on every database: a runnable sample, tests on PostgreSQL, SQL Server, Oracle, MySQL and MariaDB, and two fixes to
