@@ -51,6 +51,10 @@
     <PackageVersion Include="Microsoft.Data.SqlClient" Version="7.1.2" />
     <PackageVersion Include="Oracle.ManagedDataAccess.Core" Version="23.26.401" />
     <PackageVersion Include="MySqlConnector" Version="3.0.0" />
+    <!-- Audit pins for transitive packages (CVE-2026-128145, CVE-2026-136570): versions up to 11.0.0 and 10.0.15
+         of System.Text.Json and Microsoft.Bcl.Cryptography are vulnerable. -->
+    <PackageVersion Include="System.Text.Json" Version="11.0.1" />
+    <PackageVersion Include="Microsoft.Bcl.Cryptography" Version="10.0.16" />
   </ItemGroup>
 
   <ItemGroup Label="Test, sample and benchmark dependencies">
