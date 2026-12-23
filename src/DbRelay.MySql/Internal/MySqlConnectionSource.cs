@@ -23,6 +23,13 @@ internal sealed class MySqlConnectionSource
 
     private const int MaxAttempts = 3;
 
+    /// <summary>
+    /// Error 1020 is retried more often than deadlocks: under MariaDB 11.8 snapshot isolation, a claim or cleanup statement can
+    /// hit it repeatedly while other transactions keep committing changes to the rows it reads (for example concurrent enqueues
+    /// and idle-key cleanup). A caller must not see the error when a later attempt would succeed.
+    /// </summary>
+    private const int MaxRecordChangedAttempts = 10;
+
     private readonly Func<MySqlConnection> _factory;
     private long _deadlockRetries;
     private int _readCommittedState; // 0 unknown, 1 allowed, 2 statement-based binary log (MY-05)
@@ -36,7 +43,7 @@ internal sealed class MySqlConnectionSource
 
     public int CommandTimeoutSeconds { get; }
 
-    /// <summary>How many times an operation hit error 1213 or 1205 and was retried (diagnostics and tests).</summary>
+    /// <summary>How many times an operation hit error 1213, 1205 or 1020 and was retried (diagnostics and tests).</summary>
     internal long DeadlockRetries => Interlocked.Read(ref _deadlockRetries);
 
     public async Task<MySqlConnection> OpenAsync(CancellationToken cancellationToken)
@@ -158,6 +165,7 @@ internal sealed class MySqlConnectionSource
     /// binary log is statement-based, the session default instead; see <see cref="ReadCommittedAllowedAsync"/>.) MySQL's
     /// default, REPEATABLE READ, would take gap locks on the ranges DbRelay scans, which could block producers' inserts and
     /// deadlock with them. Retried on 1213, 1205 and 1020: the transaction is rolled back before the retry.
+    /// Errors 1213 and 1205 get up to 3 attempts; error 1020 gets up to 10, because it can repeat under constant writes.
     /// </summary>
     /// <remarks>
     /// MY-04: the transaction is begun with SQL, not with MySqlConnector's <c>BeginTransaction</c>, which sets the isolation level for the
@@ -199,7 +207,7 @@ internal sealed class MySqlConnectionSource
                         throw;
                     }
                 }
-                catch (MySqlException ex) when (IsRetriable(ex) && attempt < MaxAttempts && !cancellationToken.IsCancellationRequested)
+                catch (MySqlException ex) when (IsRetriable(ex) && attempt < MaxAttemptsFor(ex) && !cancellationToken.IsCancellationRequested)
                 {
                     Interlocked.Increment(ref _deadlockRetries);
                 }
@@ -211,10 +219,13 @@ internal sealed class MySqlConnectionSource
             }
 
 #pragma warning disable CA5394 // Jitter only; not security sensitive.
-            await Task.Delay(TimeSpan.FromMilliseconds(Random.Shared.Next(5, 50) * attempt), cancellationToken).ConfigureAwait(false);
+            await Task.Delay(TimeSpan.FromMilliseconds(Random.Shared.Next(5, 50) * Math.Min(attempt, 5)), cancellationToken).ConfigureAwait(false);
 #pragma warning restore CA5394
         }
     }
+
+    private static int MaxAttemptsFor(MySqlException exception) =>
+        exception.Number == RecordChangedErrorNumber ? MaxRecordChangedAttempts : MaxAttempts;
 
     private static bool IsRetriable(MySqlException exception) =>
         exception.Number is DeadlockErrorNumber or LockWaitTimeoutErrorNumber or RecordChangedErrorNumber;
