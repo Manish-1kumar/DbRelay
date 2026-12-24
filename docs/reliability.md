@@ -207,7 +207,7 @@ Be precise about what is proven and what is only structural:
     skip the effect when the ID is already there.
   - A separate check before the work races with concurrent duplicates. A record written in another transaction is lost, or
     leads to a double effect, when the process crashes between the two writes.
-  - [`samples/IdempotentConsumer.Sample`](../samples/IdempotentConsumer.Sample) shows the pattern.
+  - [`samples/IdempotentConsumer.Sample`](https://github.com/Manish-1kumar/DbRelay/tree/main/samples/IdempotentConsumer.Sample) shows the pattern.
 - **Handlers must honour their cancellation token.** A handler that outlives `LeaseDuration` creates duplicates.
 - **Keep secrets out of error text.** Exception messages and reasons are stored in `last_error` and logged (K11). For example,
   `FormatException` messages can contain the offending input value.

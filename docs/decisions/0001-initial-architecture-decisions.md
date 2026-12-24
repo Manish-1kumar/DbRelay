@@ -67,7 +67,7 @@
 - **No break for consumers:** a .NET 9 application keeps working through the `net8.0` assets. No public API, namespace, package ID or schema changes. `net8.0`, `net10.0` and `net11.0` builds stay.
 - **Consequences:**
   - CI drops the .NET 9 framework from the build and test matrix. The database compatibility jobs already run on one framework (`net10.0`).
-  - Contributors no longer need the .NET 9 runtime ([CONTRIBUTING.md](../../CONTRIBUTING.md)).
+  - Contributors no longer need the .NET 9 runtime ([CONTRIBUTING.md](https://github.com/Manish-1kumar/DbRelay/blob/main/CONTRIBUTING.md)).
   - One less dependency version set in `Directory.Packages.props`.
   - Dependabot PR #6 (`Microsoft.Data.SqlClient` 8.0.0, which needs .NET 10) still cannot be taken while `net8.0` stays. It can be taken when `net8.0` is dropped, in a future major version.
 - **Kept:** `net8.0` stays, because many teams use it after end of support. D1's rule that end-of-support TFMs are dropped in a major version remains the default; this amendment is the recorded exception.

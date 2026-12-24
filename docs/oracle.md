@@ -46,7 +46,7 @@ connection each time; DbRelay opens and disposes it.
   - `TableName = "outbox_messages"` (the default) creates `OUTBOX_MESSAGES`.
   - The version table is `DBRELAY_SCHEMA_VERSION`, prefixed because it shares your schema.
 - **Creating the schema:** `EnsureCreatedAsync()` and `GetCreateScript()` use the script embedded in the provider:
-  [`src/DbRelay.Oracle/Scripts/001_create_outbox.sql`](../src/DbRelay.Oracle/Scripts/001_create_outbox.sql).
+  [`src/DbRelay.Oracle/Scripts/001_create_outbox.sql`](https://github.com/Manish-1kumar/DbRelay/blob/main/src/DbRelay.Oracle/Scripts/001_create_outbox.sql).
   - The script is one PL/SQL block ending with `/`, so you can run it in SQL*Plus or SQLcl.
   - It is idempotent and additive: every object is created separately, and "already exists" errors are ignored. It never drops
     or rewrites anything.
@@ -141,4 +141,4 @@ schema, which in Oracle is a user. In CI this is `SYSTEM` on the container's plu
 User Id=system;Password=<password>;Data Source=localhost:1521/FREEPDB1
 ```
 
-Without it, the Oracle tests are reported as skipped. See [CONTRIBUTING.md](../CONTRIBUTING.md).
+Without it, the Oracle tests are reported as skipped. See [CONTRIBUTING.md](https://github.com/Manish-1kumar/DbRelay/blob/main/CONTRIBUTING.md).

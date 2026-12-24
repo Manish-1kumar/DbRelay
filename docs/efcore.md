@@ -6,12 +6,12 @@ Dapper and DbRelay can share one connection and one transaction. One commit then
 writes and the outbox message together; a rollback stores none of them.
 
 Both ways of sharing are tested on every database DbRelay supports (see [Databases](#databases)). For a runnable ASP.NET Core
-app, see [`samples/EfCore.Sample`](../samples/EfCore.Sample/Program.cs).
+app, see [`samples/EfCore.Sample`](https://github.com/Manish-1kumar/DbRelay/blob/main/samples/EfCore.Sample/Program.cs).
 
 ## Registration
 
 Register EF Core as usual, and DbRelay on the same data source. The outbox table is not part of your EF Core model.
-From [`samples/EfCore.Sample/Program.cs`](../samples/EfCore.Sample/Program.cs) (abridged):
+From [`samples/EfCore.Sample/Program.cs`](https://github.com/Manish-1kumar/DbRelay/blob/main/samples/EfCore.Sample/Program.cs) (abridged):
 
 ```csharp
 builder.Services.AddSingleton(_ => NpgsqlDataSource.Create(connectionString));
@@ -68,10 +68,10 @@ EF Core and DbRelay.
 
 | Database | EF Core provider | DbRelay package | Tests |
 |---|---|---|---|
-| PostgreSQL | `Npgsql.EntityFrameworkCore.PostgreSQL` (EF Core 10) | `DbRelay.PostgreSql` | [`EntityFrameworkCoreTests.cs`](../tests/DbRelay.IntegrationTests/EntityFrameworkCoreTests.cs) |
-| SQL Server | `Microsoft.EntityFrameworkCore.SqlServer` (EF Core 10) | `DbRelay.SqlServer` | [`SqlServerEntityFrameworkCoreTests.cs`](../tests/DbRelay.SqlServer.Tests/SqlServerEntityFrameworkCoreTests.cs), with a retrying execution strategy |
-| Oracle | `Oracle.EntityFrameworkCore` (EF Core 10) | `DbRelay.Oracle` | [`OracleEntityFrameworkCoreTests.cs`](../tests/DbRelay.Oracle.Tests/OracleEntityFrameworkCoreTests.cs) |
-| MySQL, MariaDB | `Pomelo.EntityFrameworkCore.MySql` (EF Core 9) | `DbRelay.MySql` or `DbRelay.MariaDb` | [`MySqlEntityFrameworkCoreTests.cs`](../tests/DbRelay.MySql.Tests/MySqlEntityFrameworkCoreTests.cs) |
+| PostgreSQL | `Npgsql.EntityFrameworkCore.PostgreSQL` (EF Core 10) | `DbRelay.PostgreSql` | [`EntityFrameworkCoreTests.cs`](https://github.com/Manish-1kumar/DbRelay/blob/main/tests/DbRelay.IntegrationTests/EntityFrameworkCoreTests.cs) |
+| SQL Server | `Microsoft.EntityFrameworkCore.SqlServer` (EF Core 10) | `DbRelay.SqlServer` | [`SqlServerEntityFrameworkCoreTests.cs`](https://github.com/Manish-1kumar/DbRelay/blob/main/tests/DbRelay.SqlServer.Tests/SqlServerEntityFrameworkCoreTests.cs), with a retrying execution strategy |
+| Oracle | `Oracle.EntityFrameworkCore` (EF Core 10) | `DbRelay.Oracle` | [`OracleEntityFrameworkCoreTests.cs`](https://github.com/Manish-1kumar/DbRelay/blob/main/tests/DbRelay.Oracle.Tests/OracleEntityFrameworkCoreTests.cs) |
+| MySQL, MariaDB | `Pomelo.EntityFrameworkCore.MySql` (EF Core 9) | `DbRelay.MySql` or `DbRelay.MariaDb` | [`MySqlEntityFrameworkCoreTests.cs`](https://github.com/Manish-1kumar/DbRelay/blob/main/tests/DbRelay.MySql.Tests/MySqlEntityFrameworkCoreTests.cs) |
 
 ```csharp
 // In AddDbContext (EF Core), then in AddDbRelay (DbRelay):

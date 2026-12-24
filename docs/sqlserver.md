@@ -8,7 +8,7 @@ built on Microsoft.Data.SqlClient.
 
 ## Schema
 
-The embedded script is [`src/DbRelay.SqlServer/Scripts/001_create_outbox.sql`](../src/DbRelay.SqlServer/Scripts/001_create_outbox.sql).
+The embedded script is [`src/DbRelay.SqlServer/Scripts/001_create_outbox.sql`](https://github.com/Manish-1kumar/DbRelay/blob/main/src/DbRelay.SqlServer/Scripts/001_create_outbox.sql).
 With the defaults (`Schema = "dbrelay"`, `TableName = "outbox_messages"`) it creates:
 
 | Object | Purpose |

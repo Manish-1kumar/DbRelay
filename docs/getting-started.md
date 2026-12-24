@@ -1,7 +1,7 @@
 # Getting started
 
 This guide takes you from an empty ASP.NET Core project to a delivered message on PostgreSQL. The code is from
-[`samples/PostgreSql.Sample`](../samples/PostgreSql.Sample), which builds and runs as shown here. SQL Server is identical
+[`samples/PostgreSql.Sample`](https://github.com/Manish-1kumar/DbRelay/tree/main/samples/PostgreSql.Sample), which builds and runs as shown here. SQL Server is identical
 apart from the registration call; see [the SQL Server section](#sql-server).
 
 ## 1. Prerequisites
@@ -130,7 +130,7 @@ internal sealed class LoggingDeliveryHandler(ILogger<LoggingDeliveryHandler> log
 ```
 
 Replace the body with your broker, webhook or index call, and return `Delivered`, `Retry` or `DeadLetter`.
-[`samples/CustomHandler.Sample`](../samples/CustomHandler.Sample/WebhookDeliveryHandler.cs) is a complete HTTP webhook handler.
+[`samples/CustomHandler.Sample`](https://github.com/Manish-1kumar/DbRelay/blob/main/samples/CustomHandler.Sample/WebhookDeliveryHandler.cs) is a complete HTTP webhook handler.
 Remember that delivery is **at-least-once**: send `message.Id` to the receiver so it can drop duplicates.
 
 ## 8. Run it
@@ -207,7 +207,7 @@ time; claims never overlap. Retention cleanup still runs in every application un
 ## SQL Server
 
 Add the `DbRelay.SqlServer` package and use `UseSqlServer`. Everything else is the same, with `SqlConnection` and
-`SqlTransaction`. From [`samples/SqlServer.Sample`](../samples/SqlServer.Sample):
+`SqlTransaction`. From [`samples/SqlServer.Sample`](https://github.com/Manish-1kumar/DbRelay/tree/main/samples/SqlServer.Sample):
 
 ```csharp
 // The application owns the connection and the transaction: it opens, commits and disposes them.

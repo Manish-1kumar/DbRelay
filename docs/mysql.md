@@ -66,7 +66,7 @@ relay.UseMariaDb(connectionString, mariadb => mariadb.Schema = "app"); // the sa
   - `Schema` defaults to the connection's current database (`Database=` in the connection string).
   - If you set `Schema`, that database must exist, and the connection's user needs rights on it.
 - **Creating the tables:** `EnsureCreatedAsync()` and `GetCreateScript()` use
-  [`src/DbRelay.MySql/Scripts/001_create_outbox.sql`](../src/DbRelay.MySql/Scripts/001_create_outbox.sql).
+  [`src/DbRelay.MySql/Scripts/001_create_outbox.sql`](https://github.com/Manish-1kumar/DbRelay/blob/main/src/DbRelay.MySql/Scripts/001_create_outbox.sql).
   - It uses `CREATE TABLE IF NOT EXISTS` with the indexes inline, and `INSERT IGNORE` into `dbrelay_schema_version`.
   - It is idempotent and safe to run from several instances at once.
   - DDL commits implicitly, so DbRelay always runs it on its own connection, never yours.
@@ -181,4 +181,4 @@ databases. Each test gets its own schema, which in MySQL is a database. In CI th
 Server=127.0.0.1;Port=3306;User ID=root;Password=<password>;SslMode=Preferred;AllowPublicKeyRetrieval=true
 ```
 
-Without it, the MySQL tests are reported as skipped. See [CONTRIBUTING.md](../CONTRIBUTING.md).
+Without it, the MySQL tests are reported as skipped. See [CONTRIBUTING.md](https://github.com/Manish-1kumar/DbRelay/blob/main/CONTRIBUTING.md).
