@@ -1,6 +1,6 @@
 # PostgreSQL guide
 
-Supported: PostgreSQL 15 and later. **Tested: 17.5 only** (see [KNOWN_ISSUES.md](../KNOWN_ISSUES.md), K7). Provider:
+Supported: PostgreSQL 15 and later. **Tested: 17.5 only** (see [KNOWN_ISSUES.md](project/KNOWN_ISSUES.md), K7). Provider:
 `DbRelay.PostgreSql`, built on Npgsql.
 
 ## Schema

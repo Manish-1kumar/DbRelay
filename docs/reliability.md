@@ -13,7 +13,7 @@ Test locations:
 | **SQL provider** | `tests/DbRelay.SqlServer.Tests/SqlServerProviderTests.cs` | real SQL Server |
 | **Unit** | `tests/DbRelay.Tests` (`CoreTests.cs`, `DispatcherTests.cs`; in-memory store) | none |
 
-Test results for each run are recorded in [TEST_REPORT.md](../TEST_REPORT.md). Database tests that cannot reach a database are
+Test results for each run are recorded in [TEST_REPORT.md](project/TEST_REPORT.md). Database tests that cannot reach a database are
 reported as **skipped**, never as passed.
 
 ## Delivery semantics

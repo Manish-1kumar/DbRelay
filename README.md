@@ -392,7 +392,7 @@ the dispatcher is not running, its last polls failed, or it has made no progress
 - **Polling.** Latency is bounded by `PollingInterval` (default 1 s). There are no LISTEN/NOTIFY wake-ups yet.
 - **Tested on PostgreSQL 15-18, SQL Server 2019, 2022 and 2025, Oracle 21c XE and 23ai Free, MySQL 8.0, 8.4 and 9.7, and MariaDB
   10.11, 11.4 and 11.8.** Azure SQL Database, Oracle 19c, Amazon RDS and Aurora are not tested yet
-  ([K7, K16, K18](KNOWN_ISSUES.md)).
+  ([K7, K16, K18](docs/project/KNOWN_ISSUES.md)).
 - **SQL Server index hints.** DbRelay's statements name its indexes, so they **fail** (rather than slow down) if a DBA drops one
   (ADR 0002).
 - **SQL Server: `EnqueueManyAsync` without a transaction and with more than 200 messages** begins its own transaction on your
@@ -405,7 +405,7 @@ the dispatcher is not running, its last polls failed, or it has made no progress
   health checks infrequent.
 - **No configuration binding** from `IConfiguration` yet. Options are set in code; bind your own settings and assign them.
 
-The full list is in [KNOWN_ISSUES.md](KNOWN_ISSUES.md).
+The full list is in [KNOWN_ISSUES.md](docs/project/KNOWN_ISSUES.md).
 
 ## When not to use DbRelay
 
@@ -442,7 +442,8 @@ want a small dependency whose failure behaviour is documented and tested.
 | [Reliability](docs/reliability.md) | Every guarantee and the test that proves it |
 | [Troubleshooting](docs/troubleshooting.md) | Stuck messages, lost leases, dead letters, health states, requeue |
 | [Migrating from a hand-rolled outbox](docs/migrating-from-hand-rolled-outbox.md) | The classic bugs and how DbRelay handles them |
-| [Samples](samples/README.md) | Five runnable samples and their recorded output |
+| [Outbox plus inbox](docs/outbox-plus-inbox.md) | Claim the message key, write the effect and enqueue the next message in one transaction |
+| [Samples](samples/README.md) | Seven runnable samples |
 
 ## Roadmap
 

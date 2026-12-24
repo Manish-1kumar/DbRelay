@@ -58,3 +58,16 @@
 - **S3: Retention purge uses database time.** `PurgeDeliveredAsync(TimeSpan olderThan)` and the cleanup retention are relative to database time.
 - **S4: `OutboxMessage` is plain data.** It has public `required init` properties so handlers are easy to unit test. Typed deserialization goes through the injected `IMessageSerializer`; `OutboxMessage` holds no hidden service references.
 - **S5: Dispatcher dispatch loop.** It claims a batch, starts each message when a concurrency slot frees, and claims again once every claimed message has *started*. This avoids head-of-line blocking without hoarding leases.
+
+## Amendment A1: drop `net9.0` in 0.5 (proposed 2026-12-24)
+
+- **Status:** Proposed. Waiting for the owner's decision before 0.5 is prepared. The current packages still target `net8.0;net9.0;net10.0;net11.0`.
+- **Change:** from 0.5 onward, the libraries target `net8.0;net10.0;net11.0`. Only the last bullet of D1 changes: an end-of-support TFM can be dropped in a minor version when a supported lower TFM serves the same runtime.
+- **Reason:** .NET 9 reached end of support on 2026-11-10. Its build is redundant: a .NET 9 application resolves the `net8.0` assets and runs on its own runtime, because .NET 9 can load .NET 8 libraries.
+- **No break for consumers:** a .NET 9 application keeps working through the `net8.0` assets. No public API, namespace, package ID or schema changes. `net8.0`, `net10.0` and `net11.0` builds stay.
+- **Consequences:**
+  - CI drops the .NET 9 framework from the build and test matrix. The database compatibility jobs already run on one framework (`net10.0`).
+  - Contributors no longer need the .NET 9 runtime ([CONTRIBUTING.md](../../CONTRIBUTING.md)).
+  - One less dependency version set in `Directory.Packages.props`.
+  - Dependabot PR #6 (`Microsoft.Data.SqlClient` 8.0.0, which needs .NET 10) still cannot be taken while `net8.0` stays. It can be taken when `net8.0` is dropped, in a future major version.
+- **Kept:** `net8.0` stays, because many teams use it after end of support. D1's rule that end-of-support TFMs are dropped in a major version remains the default; this amendment is the recorded exception.

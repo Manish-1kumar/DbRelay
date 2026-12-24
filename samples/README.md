@@ -8,6 +8,8 @@ repository README and in `docs/` are copied from these files (look for `// snipp
 | [`PostgreSql.Sample`](PostgreSql.Sample) | ASP.NET Core minimal API | PostgreSQL | `POST /orders` writes an order with Dapper and enqueues `OrderCreated` in the same `NpgsqlTransaction`; logging handler; health check; `GET /outbox/stats` and `GET /outbox/messages/{id}` via `IOutboxAdmin` |
 | [`EfCore.Sample`](EfCore.Sample) | ASP.NET Core minimal API | PostgreSQL | EF Core and DbRelay in one transaction: `POST /orders` saves an order with EF Core and enqueues `OrderPlaced` in the transaction EF Core began (`GetDbTransaction()`); `GET /orders/{id}` reads it back with EF Core; logging handler. See [docs/efcore.md](../docs/efcore.md) |
 | [`SqlServer.Sample`](SqlServer.Sample) | Worker Service | SQL Server | Enqueue inside a `SqlTransaction` with Dapper; typed deserialization in the handler; explicit retry configuration; `DisableDispatcher()` as the enqueue-only alternative |
+| [`Oracle.Sample`](Oracle.Sample) | Worker Service | Oracle | Enqueue inside an `OracleTransaction` with Dapper (`:` parameters); the default schema is the connection's user; typed deserialization and explicit retry configuration |
+| [`MySql.Sample`](MySql.Sample) | Worker Service | MySQL | Enqueue inside a `MySqlTransaction` with Dapper; the default schema is the connection's database; typed deserialization and explicit retry configuration |
 | [`IdempotentConsumer.Sample`](IdempotentConsumer.Sample) | Worker Service | PostgreSQL | An idempotent consumer: the handler records `OutboxMessage.Id` and writes its invoice in one transaction, so a redelivered message has no second effect. One lost acknowledgement is simulated: 3 orders, 4 deliveries, 3 invoices |
 | [`CustomHandler.Sample`](CustomHandler.Sample) | ASP.NET Core host | PostgreSQL | A webhook `IMessageDeliveryHandler` using `IHttpClientFactory`: 2xx is Delivered, 408/429/503 is Retry with `Retry-After`, other 4xx is DeadLetter, and the message ID is sent as `Idempotency-Key`. Includes an in-process webhook receiver |
 
@@ -46,6 +48,17 @@ The EF Core sample creates the schema `efcore_sample`, with its orders table and
 # SQL Server sample: places 3 orders (Producer:Orders) and delivers them
 $env:ConnectionStrings__Outbox = "Server=.\SQLEXPRESS;Database=dbrelay_sample;Integrated Security=true;TrustServerCertificate=true"
 dotnet run --project samples/SqlServer.Sample -c Release
+```
+
+```powershell
+# Oracle sample: places 3 orders (orders.placed) and delivers them. The user and its schema must exist first;
+# DbRelay never creates Oracle users. Set Schema in UseOracle only if the tables belong to another user.
+$env:ConnectionStrings__Outbox = "User Id=dbrelay_sample;Password=dbrelay_sample;Data Source=localhost:1521/FREEPDB1"
+dotnet run --project samples/Oracle.Sample -c Release
+
+# MySQL sample: places 3 orders and delivers them. The database must exist first; DbRelay never creates databases.
+$env:ConnectionStrings__Outbox = "Server=localhost;Port=3306;Database=dbrelay_sample;User ID=dbrelay_sample;Password=dbrelay_sample"
+dotnet run --project samples/MySql.Sample -c Release
 ```
 
 ```powershell

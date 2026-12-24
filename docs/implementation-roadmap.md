@@ -17,7 +17,7 @@ Date: 2026-11-18. Every milestone ends with an implementation report, a test rep
 | 11 | Docs + samples | Docs | README, getting-started, configuration, architecture, postgres, sqlserver, reliability, troubleshooting, hand-rolled-migration guide; 3 samples build and run; all snippets compile |
 | 12 | CI + packaging | Docs, Architect | GitHub Actions: restore/build/format/test (Testcontainers)/pack/vulnerability audit; `dotnet pack` output inspected (README, XML docs, SourceLink, symbols, license, deterministic); package validation |
 | 13 | Production-readiness audit | Reviewer | Fresh independent review of the full codebase; no open Critical/High findings |
-| 14 | Release candidate | Architect | `RELEASE_CHECKLIST.md` complete; CHANGELOG; version 0.1.0 packages for Abstractions/core/PostgreSql built; **no publish/push without user approval** |
+| 14 | Release candidate | Architect | `docs/project/RELEASE_CHECKLIST.md` complete; CHANGELOG; version 0.1.0 packages for Abstractions/core/PostgreSql built; **no publish/push without user approval** |
 
 ## Parallelisation plan (after approval)
 
