@@ -14,7 +14,7 @@ DbRelay is pre-1.0. Security fixes are made on the latest `0.x` release only.
 **Please do not report security vulnerabilities in public issues, discussions or pull requests.**
 
 Use GitHub's private vulnerability reporting: open the repository's **Security** tab and choose **Report a vulnerability**,
-or go directly to <https://github.com/Manish-1kumar/DbRelay/security/advisories/new>. This keeps the report private between
+or go directly to <https://github.com/leonix-dev/DbRelay/security/advisories/new>. This keeps the report private between
 you and the maintainers until a fix is released.
 
 GitHub private vulnerability reporting is the only reporting channel; there is no separate email address.

@@ -16,7 +16,7 @@ exists, so a redelivery is processed normally.
 
 - DbRelay sends reliably. OnceGuard receives safely. Neither library depends on the other.
 - OnceGuard 0.1 is implemented and tested but **not on nuget.org yet**. The code here uses its 0.1 API.
-- The hand-rolled version of the same idea is in [`samples/IdempotentConsumer.Sample`](https://github.com/Manish-1kumar/DbRelay/tree/main/samples/IdempotentConsumer.Sample).
+- The hand-rolled version of the same idea is in [`samples/IdempotentConsumer.Sample`](https://github.com/leonix-dev/DbRelay/tree/main/samples/IdempotentConsumer.Sample).
   Use it when you do not want the OnceGuard package, or when your database is one of the three DbRelay databases that
   OnceGuard does not support yet.
 
@@ -173,5 +173,5 @@ different consumers never share a key by accident.
 ## Without OnceGuard
 
 If you do not want the package, use your own processed-message table with the message ID as its primary key, in the
-same transaction. [`samples/IdempotentConsumer.Sample`](https://github.com/Manish-1kumar/DbRelay/tree/main/samples/IdempotentConsumer.Sample) shows this. OnceGuard
+same transaction. [`samples/IdempotentConsumer.Sample`](https://github.com/leonix-dev/DbRelay/tree/main/samples/IdempotentConsumer.Sample) shows this. OnceGuard
 adds concurrent-duplicate waiting, a fingerprint check, expiry and cleanup.

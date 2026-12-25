@@ -36,7 +36,7 @@ Legend: ✅ done and verified · ⏳ done locally, awaiting an external step · 
 
 | Item | Status |
 |---|---|
-| Repository created: https://github.com/Manish-1kumar/DbRelay (private); set as the default package RepositoryUrl/ProjectUrl | ✅ |
+| Repository created: https://github.com/leonix-dev/DbRelay (private); set as the default package RepositoryUrl/ProjectUrl | ✅ |
 | Push to GitHub and confirm CI is green, including the PostgreSQL 15/16/18 matrix | ✅ |
 | Reserve the `DbRelay.*` ID prefix on nuget.org | 🔒 |
 | Manual trademark search (USPTO/EUIPO/WIPO, classes 9/42) for "DbRelay" (K5) | 🔒 |
@@ -45,7 +45,7 @@ Legend: ✅ done and verified · ⏳ done locally, awaiting an external step · 
 | Package-specific README with absolute links (`src/PACKAGE_README.md`, packed as README.md; 0 relative links verified) | ✅ |
 | Make the repository public | ✅ (2026-11-22). Re-created from a history rewritten to the GitHub no-reply address; the original private repository is kept as `DbRelay-archive` |
 | Tag `v0.1.0` and publish to NuGet (owner approved 2026-11-26) via `.github/workflows/publish.yml`: nuget.org Trusted Publishing, `nuget` environment with required reviewer | ✅ (2026-11-26). Run 45692836402: 3 packages + 3 symbol packages pushed; installed from nuget.org in a fresh app |
-| Create the GitHub release with CHANGELOG notes | ✅ (2026-11-26) https://github.com/Manish-1kumar/DbRelay/releases/tag/v0.1.0 |
+| Create the GitHub release with CHANGELOG notes | ✅ (2026-11-26) https://github.com/leonix-dev/DbRelay/releases/tag/v0.1.0 |
 
 ## Engineering items carried to 0.2
 
@@ -72,7 +72,7 @@ Legend: ✅ done and verified · ⏳ done locally, awaiting an external step · 
    - The job exchanges a GitHub OIDC token for a nuget.org API key that is valid for 1 hour. No key is stored anywhere.
    - It then pushes the `.nupkg` and `.snupkg` files.
 4. **One-time nuget.org setup:** a Trusted Publishing policy with these values:
-   - **Repository Owner** `Manish-1kumar`;
+   - **Repository Owner** `leonix-dev`;
    - **Repository** `DbRelay`;
    - **Workflow File** `publish.yml`;
    - **Environment** `nuget`;

@@ -24,7 +24,7 @@
     <!-- Shared tags only. Each provider adds its own database's tags, so a provider is never tagged with another database. -->
     <PackageTags>outbox;transactional-outbox;dapper;ado.net;messaging;reliability</PackageTags>
     <!-- Override with -p:DbRelayRepositoryUrl=... if the repository moves (for example to an organisation). -->
-    <DbRelayRepositoryUrl Condition="'$(DbRelayRepositoryUrl)' == ''">https://github.com/Manish-1kumar/DbRelay</DbRelayRepositoryUrl>
+    <DbRelayRepositoryUrl Condition="'$(DbRelayRepositoryUrl)' == ''">https://github.com/leonix-dev/dbrelay</DbRelayRepositoryUrl>
     <PackageProjectUrl>$(DbRelayRepositoryUrl)</PackageProjectUrl>
     <RepositoryUrl>$(DbRelayRepositoryUrl)</RepositoryUrl>
     <RepositoryType>git</RepositoryType>

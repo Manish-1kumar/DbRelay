@@ -172,7 +172,7 @@ There is one `ActivitySource` and one `Meter`, both named `DbRelay`. Enqueue sta
 (`DbRelay enqueue`) and stores `traceparent` and `tracestate` in the headers. Delivery starts a Consumer activity
 (`DbRelay deliver`) whose parent is the stored context, tagged `messaging.system=dbrelay`, `messaging.message.id`,
 `dbrelay.message.type`, `dbrelay.attempt`, and optionally `messaging.destination.name` and
-`messaging.message.conversation_id`. The metric list is in the [README](https://github.com/Manish-1kumar/DbRelay/blob/main/README.md#observability). Logs use
+`messaging.message.conversation_id`. The metric list is in the [README](https://github.com/leonix-dev/DbRelay/blob/main/README.md#observability). Logs use
 source-generated `LoggerMessage` with event IDs 1000 to 1012 and 1100 to 1101.
 
 ## Security properties

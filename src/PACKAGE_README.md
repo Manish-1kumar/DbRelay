@@ -86,15 +86,15 @@ need `QUOTED_IDENTIFIER ON`, and the provider uses index hints.
 
 ## Documentation
 
-- [README and full documentation](https://github.com/Manish-1kumar/DbRelay#readme)
-- [Getting started](https://github.com/Manish-1kumar/DbRelay/blob/main/docs/getting-started.md)
-- [Configuration reference](https://github.com/Manish-1kumar/DbRelay/blob/main/docs/configuration.md)
-- [Reliability guarantees and the tests that prove them](https://github.com/Manish-1kumar/DbRelay/blob/main/docs/reliability.md)
-- [PostgreSQL guide](https://github.com/Manish-1kumar/DbRelay/blob/main/docs/postgres.md)
-- [SQL Server guide](https://github.com/Manish-1kumar/DbRelay/blob/main/docs/sqlserver.md)
-- [Oracle guide](https://github.com/Manish-1kumar/DbRelay/blob/main/docs/oracle.md)
-- [MySQL and MariaDB guide](https://github.com/Manish-1kumar/DbRelay/blob/main/docs/mysql.md)
-- [Troubleshooting](https://github.com/Manish-1kumar/DbRelay/blob/main/docs/troubleshooting.md)
-- [Changelog](https://github.com/Manish-1kumar/DbRelay/blob/main/CHANGELOG.md)
+- [README and full documentation](https://github.com/leonix-dev/DbRelay#readme)
+- [Getting started](https://github.com/leonix-dev/DbRelay/blob/main/docs/getting-started.md)
+- [Configuration reference](https://github.com/leonix-dev/DbRelay/blob/main/docs/configuration.md)
+- [Reliability guarantees and the tests that prove them](https://github.com/leonix-dev/DbRelay/blob/main/docs/reliability.md)
+- [PostgreSQL guide](https://github.com/leonix-dev/DbRelay/blob/main/docs/postgres.md)
+- [SQL Server guide](https://github.com/leonix-dev/DbRelay/blob/main/docs/sqlserver.md)
+- [Oracle guide](https://github.com/leonix-dev/DbRelay/blob/main/docs/oracle.md)
+- [MySQL and MariaDB guide](https://github.com/leonix-dev/DbRelay/blob/main/docs/mysql.md)
+- [Troubleshooting](https://github.com/leonix-dev/DbRelay/blob/main/docs/troubleshooting.md)
+- [Changelog](https://github.com/leonix-dev/DbRelay/blob/main/CHANGELOG.md)
 
 Licensed under MIT.

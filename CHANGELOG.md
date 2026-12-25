@@ -7,6 +7,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Changed
+
+- Docs links, package metadata and the security policy now use the `leonix-dev` organization at
+  https://github.com/leonix-dev/dbrelay.
+
 ### Fixed
 
 - **MySQL/MariaDB: error 1020 is retried up to 10 times in DbRelay's own transactions** (was 3). Under MariaDB 11.8 snapshot
@@ -265,9 +270,9 @@ First release.
 
 See [KNOWN_ISSUES.md](KNOWN_ISSUES.md) and the Limitations section of the [README](README.md#limitations).
 
-[Unreleased]: https://github.com/Manish-1kumar/DbRelay/compare/v0.4.1...HEAD
-[0.4.1]: https://github.com/Manish-1kumar/DbRelay/compare/v0.4.0...v0.4.1
-[0.4.0]: https://github.com/Manish-1kumar/DbRelay/compare/v0.3.0...v0.4.0
-[0.3.0]: https://github.com/Manish-1kumar/DbRelay/compare/v0.2.0...v0.3.0
-[0.2.0]: https://github.com/Manish-1kumar/DbRelay/compare/v0.1.0...v0.2.0
-[0.1.0]: https://github.com/Manish-1kumar/DbRelay/releases/tag/v0.1.0
+[Unreleased]: https://github.com/leonix-dev/DbRelay/compare/v0.4.1...HEAD
+[0.4.1]: https://github.com/leonix-dev/DbRelay/compare/v0.4.0...v0.4.1
+[0.4.0]: https://github.com/leonix-dev/DbRelay/compare/v0.3.0...v0.4.0
+[0.3.0]: https://github.com/leonix-dev/DbRelay/compare/v0.2.0...v0.3.0
+[0.2.0]: https://github.com/leonix-dev/DbRelay/compare/v0.1.0...v0.2.0
+[0.1.0]: https://github.com/leonix-dev/DbRelay/releases/tag/v0.1.0

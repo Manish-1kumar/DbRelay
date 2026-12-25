@@ -6,7 +6,7 @@ Supported: PostgreSQL 15 and later. **Tested: 17.5 only** (see [KNOWN_ISSUES.md]
 ## Schema
 
 `EnsureCreatedAsync()` and `GetCreateScript()` use the script embedded in the provider:
-[`src/DbRelay.PostgreSql/Scripts/001_create_outbox.sql`](https://github.com/Manish-1kumar/DbRelay/blob/main/src/DbRelay.PostgreSql/Scripts/001_create_outbox.sql).
+[`src/DbRelay.PostgreSql/Scripts/001_create_outbox.sql`](https://github.com/leonix-dev/DbRelay/blob/main/src/DbRelay.PostgreSql/Scripts/001_create_outbox.sql).
 With the defaults (`Schema = "dbrelay"`, `TableName = "outbox_messages"`) it creates:
 
 | Object | Purpose |
